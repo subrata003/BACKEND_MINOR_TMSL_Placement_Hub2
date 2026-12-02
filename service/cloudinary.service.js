@@ -15,7 +15,8 @@ const uploadOnCloudinary = async (
             localFilePath,
             {
                 resource_type: resourceType,
-                folder: "placementHub/resumeandprofile"
+                folder: "placementHub/resumeandprofile",
+                access_mode: "public"
             }
         );
 

@@ -14,7 +14,63 @@ const {
     uploadOnCloudinary,
     deleteFromeCloudinary
 } = require("../service/cloudinary.service");
+const { cloudinary } = require("../config/cloudinary");
 const { isValidPhone, PHONE_ERROR } = require('../utils/phoneValidator');
+
+async function serveStudentResume(student, req, res) {
+  if (!student) return res.status(404).json({ message: 'Student profile not found' });
+
+  const isDownload = req.query.download === '1' || req.query.download === 'true';
+  const safeName = `${(student.name || 'resume').replace(/[^a-zA-Z0-9_-]/g, '_')}_${student.rollNumber || 'student'}.pdf`;
+  const disposition = `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`;
+
+  // 1. Legacy local file path
+  if (typeof student.resume === 'string' && student.resume) {
+    const localPath = path.join(__dirname, '..', student.resume);
+    if (!fs.existsSync(localPath)) {
+      return res.status(404).json({ message: 'Resume file not found on server' });
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', disposition);
+    return res.sendFile(localPath);
+  }
+
+  // 2. Cloudinary resume
+  const resumeUrl = student.resume?.url;
+  const publicId = student.resume?.publicId;
+  if (!resumeUrl) {
+    return res.status(404).json({ message: 'No resume uploaded yet' });
+  }
+
+  const candidateUrls = [resumeUrl];
+  if (publicId) {
+    candidateUrls.push(
+      cloudinary.url(publicId, { resource_type: 'raw', sign_url: true, secure: true }),
+      cloudinary.utils.private_download_url(publicId, '', { resource_type: 'raw', type: 'upload' })
+    );
+  }
+
+  let lastStatus = 502;
+  for (const url of candidateUrls) {
+    const upstream = await fetch(url);
+    lastStatus = upstream.status;
+    if (upstream.ok) {
+      const arrayBuf = await upstream.arrayBuffer();
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', disposition);
+      return res.send(Buffer.from(arrayBuf));
+    }
+  }
+
+  if (lastStatus === 401 || lastStatus === 403) {
+    return res.status(403).json({
+      message:
+        'Cloudinary blocked PDF delivery (401). In your Cloudinary Console, enable "Allow delivery of PDF and ZIP files" under Settings → Security.',
+    });
+  }
+
+  return res.status(502).json({ message: 'Failed to fetch resume from Cloudinary' });
+}
 
 
 router.use(protect);
@@ -150,6 +206,12 @@ router.post(
         });
     })
 );
+// ── Student: view/download own resume ────────────────────────────
+router.get('/me/resume', authorize('student'), asyncHandler(async (req, res) => {
+  const student = await Student.findOne({ user: req.user._id });
+  return serveStudentResume(student, req, res);
+}));
+
 // ---------- Admin: manage students ----------
 // Search + filters: ?search=&department=&passingYear=&minCgpa=&placementStatus=&page=&limit=
 
@@ -172,6 +234,11 @@ router.get('/', authorize('admin'), asyncHandler(async (req, res) => {
     Student.countDocuments(q),
   ]);
   res.json({ students, total, page, pages: Math.ceil(total / limit) });
+}));
+
+router.get('/:id/resume', authorize('admin'), asyncHandler(async (req, res) => {
+  const student = await Student.findById(req.params.id);
+  return serveStudentResume(student, req, res);
 }));
 
 router.get('/:id', authorize('admin'), asyncHandler(async (req, res) => {
