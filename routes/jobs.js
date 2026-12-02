@@ -7,12 +7,12 @@ const Student = require('../models/Student');
 const User = require('../models/User');
 const Application = require('../models/Application');
 
+const Notification = require('../models/Notification');
 const { protect, authorize } = require('../middleware/auth');
 const asyncHandler = require('../utils/asyncHandler');
 const { checkEligibility } = require('../utils/eligibility');
 
-const notify = require('../utils/notify');
-const { sendMail, jobAnnouncementTemplate } = require('../utils/mailer');
+const { sendMailBatch, jobAnnouncementTemplate } = require('../utils/mailer');
 const { expireJobs } = require('../utils/deadlineGuard');
 
 
@@ -22,76 +22,75 @@ const { expireJobs } = require('../utils/deadlineGuard');
 
 async function notifyEligibleStudents(job) {
   try {
-    if (job.status !== 'Open') return;
+    if (!job || job.status !== 'Open') return { notified: 0, emailsSent: 0, emailsFailed: 0 };
 
     const students = await Student.find()
-      .select(
-        'user name department degree cgpa percentage backlogs passingYear placementStatus'
-      );
+      .select('user name department degree cgpa percentage backlogs passingYear placementStatus');
 
+    const eligibleStudents = students.filter((student) => checkEligibility(student, job).eligible);
+    if (!eligibleStudents.length) {
+      console.log(`No eligible students for ${job.title}`);
+      return { notified: 0, emailsSent: 0, emailsFailed: 0 };
+    }
+
+    const companyName = job.company?.name || 'Company';
     const deadline = new Date(job.deadline).toLocaleDateString('en-IN', {
       day: '2-digit',
       month: 'long',
       year: 'numeric',
     });
+    const portalUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+    const title = 'New Placement Drive';
+    const message = `${companyName} is hiring for ${job.title}. Apply before ${deadline}.`;
 
-    const portalUrl =
-      process.env.CLIENT_URL || 'http://localhost:5173';
-
-    for (const student of students) {
-      // Skip already placed students
-      if (student.placementStatus === 'Placed') continue;
-
-      // Check eligibility
-      const { eligible } = checkEligibility(student, job);
-
-      if (!eligible) continue;
-
-      const title = 'New Placement Drive';
-
-      const message =
-        `${job.company.name} is hiring for ${job.title}. ` +
-        `Apply before ${deadline}.`;
-
-      // In-app notification
-      await notify(student.user, title, message);
-
-      // Fetch student email
-      const userDoc = await User.findById(student.user)
-        .select('email');
-
-      if (userDoc?.email) {
-        await sendMail({
-          to: userDoc.email,
-
-          subject:
-            `[Placement Cell] New Drive: ${job.company.name} — ${job.title}`,
-
-          text: message,
-
-          html: jobAnnouncementTemplate({
-            studentName: student.name || 'Student',
-            companyName: job.company.name,
-            jobTitle: job.title,
-            jobType: job.jobType || 'Full-time',
-            location: job.location || 'To be announced',
-            packageLPA: job.package
-              ? `${job.package} LPA`
-              : 'As per company norms',
-            deadline,
-            portalUrl,
-          }),
-        });
-      }
+    // 1. Create all in-app notifications in one batch
+    const userIds = eligibleStudents.map((s) => s.user).filter(Boolean);
+    if (userIds.length) {
+      await Notification.insertMany(
+        userIds.map((userId) => ({ user: userId, title, message })),
+        { ordered: false }
+      );
     }
 
-    console.log(`Eligible student notifications processed for ${job.title}`);
+    // 2. Fetch all eligible student emails in one query
+    const users = await User.find({ _id: { $in: userIds } }).select('email').lean();
+    const emailByUserId = Object.fromEntries(users.map((u) => [String(u._id), u.email]));
 
+    const mailMsgs = [];
+    for (const student of eligibleStudents) {
+      const email = emailByUserId[String(student.user)];
+      if (!email) continue;
+      mailMsgs.push({
+        to: email,
+        subject: `[Placement Cell] New Drive: ${companyName} — ${job.title}`,
+        text: message,
+        html: jobAnnouncementTemplate({
+          studentName: student.name || 'Student',
+          companyName,
+          jobTitle: job.title,
+          jobType: job.jobType || 'Full-time',
+          location: job.location || 'To be announced',
+          packageLPA: job.package ? `${job.package} LPA` : 'As per company norms',
+          deadline,
+          portalUrl,
+        }),
+      });
+    }
+
+    // 3. Send emails in batches in the background so the API responds quickly
+    sendMailBatch(mailMsgs)
+      .then((results) => {
+        const sent = results.filter((r) => r.success).length;
+        console.log(`Drive notifications for "${job.title}": ${userIds.length} in-app, ${sent}/${mailMsgs.length} emails sent.`);
+      })
+      .catch((err) => {
+        console.error(`Drive batch email failed for "${job.title}":`, err.message);
+      });
+
+    return { notified: userIds.length, queuedEmails: mailMsgs.length };
   } catch (error) {
-    console.error(
-      'notifyEligibleStudents failed:',
-      error.message
-    );
+    console.error('notifyEligibleStudents failed:', error.message);
+    return { notified: 0, queuedEmails: 0, error: error.message };
   }
 }
 
@@ -244,8 +243,8 @@ router.post(
       'name'
     );
 
-    // Send notifications in background
-    notifyEligibleStudents(populated);
+    // Save in-app notifications immediately and queue batch emails
+    await notifyEligibleStudents(populated);
 
     res.status(201).json(populated);
 
@@ -292,7 +291,11 @@ router.put(
         new: true,
         runValidators: true
       }
-    );
+    ).populate('company', 'name');
+
+    if (existing.status !== 'Open' && job.status === 'Open' && !job.resultDeclared) {
+      await notifyEligibleStudents(job);
+    }
 
     res.json(job);
 

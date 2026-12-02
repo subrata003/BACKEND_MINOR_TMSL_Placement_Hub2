@@ -21,7 +21,7 @@ exports.checkEligibility = (student, job) => {
   if (e.maxBacklogs != null && (student.backlogs || 0) > e.maxBacklogs) {
     reasons.push(`Maximum ${e.maxBacklogs} backlog(s) allowed`);
   }
-  if (e.passingYear && student.passingYear !== e.passingYear) {
+  if (e.passingYear && Number(student.passingYear) !== Number(e.passingYear)) {
     reasons.push(`Only for ${e.passingYear} batch`);
   }
   return { eligible: reasons.length === 0, reasons };
