@@ -30,7 +30,11 @@ router.post('/', authorize('admin'), asyncHandler(async (req, res) => {
     return res.status(400).json({ message: 'Only shortlisted / interviewed candidates can be selected' });
   }
 
-  const pkg = req.body.package !== undefined && req.body.package !== '' ? Number(req.body.package) : app.job.package;
+  const rawPkg = req.body.package;
+  const pkg = rawPkg !== undefined && rawPkg !== '' ? Number(rawPkg) : app.job.package;
+  if (rawPkg !== undefined && rawPkg !== '' && Number.isNaN(pkg)) {
+    return res.status(400).json({ message: 'Invalid package value' });
+  }
   const result = await Result.findOneAndUpdate(
     { application: app._id },
     { application: app._id, student: app.student._id, job: app.job._id, status, package: status === 'Selected' ? pkg : undefined, remarks, declaredBy: req.user._id },
@@ -107,6 +111,7 @@ router.get('/', authorize('admin'), asyncHandler(async (req, res) => {
 // ── Student: my results ───────────────────────────────────────────
 router.get('/my', authorize('student'), asyncHandler(async (req, res) => {
   const student = await Student.findOne({ user: req.user._id });
+  if (!student) return res.status(404).json({ message: 'Student profile not found' });
   res.json(await Result.find({ student: student._id }).populate(populateJob).sort({ createdAt: -1 }));
 }));
 

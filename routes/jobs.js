@@ -2,6 +2,7 @@
 const router = require('express').Router();
 
 const Job = require('../models/Job');
+const Company = require('../models/Company');
 const Student = require('../models/Student');
 const User = require('../models/User');
 const Application = require('../models/Application');
@@ -232,6 +233,9 @@ router.post(
   '/',
   authorize('admin'),
   asyncHandler(async (req, res) => {
+    if (!req.body.company || !(await Company.exists({ _id: req.body.company }))) {
+      return res.status(404).json({ message: 'Company not found' });
+    }
 
     const job = await Job.create(req.body);
 
@@ -276,9 +280,14 @@ router.put(
       });
     }
 
+    const updateData = { ...req.body };
+    delete updateData.resultDeclared;
+    delete updateData.resultDeclaredAt;
+    delete updateData.resultDeclaredBy;
+
     const job = await Job.findByIdAndUpdate(
       req.params.id,
-      req.body,
+      updateData,
       {
         new: true,
         runValidators: true

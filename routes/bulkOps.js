@@ -354,6 +354,9 @@ router.post('/confirm-shortlist', asyncHandler(async (req, res) => {
     return res.status(400).json({ message: 'jobId, currentRound and applicationIds[] are required' });
   }
   const round = parseInt(currentRound, 10);
+  if (isNaN(round) || round < 1) {
+    return res.status(400).json({ message: 'currentRound must be ≥ 1' });
+  }
   const job   = await Job.findById(jobId).populate('company', 'name');
   if (!job)               return res.status(404).json({ message: 'Job not found' });
   if (job.resultDeclared) return res.status(400).json({ message: 'Results declared. Job is locked.' });
@@ -608,7 +611,11 @@ router.post('/confirm-company-select', asyncHandler(async (req, res) => {
     job: jobId, status: { $nin: ['Selected', 'Withdrawn', 'Rejected'] }, _id: { $nin: selectedApps.map((a) => a._id) },
   }).populate({ path: 'student', select: 'user name rollNumber' });
 
-  const pkg = req.body.package !== undefined && req.body.package !== '' ? Number(req.body.package) : job.package;
+  const rawPkg = req.body.package;
+  const pkg = rawPkg !== undefined && rawPkg !== '' ? Number(rawPkg) : job.package;
+  if (rawPkg !== undefined && rawPkg !== '' && Number.isNaN(pkg)) {
+    return res.status(400).json({ message: 'Invalid package value' });
+  }
   const now = new Date();
 
   await withOptionalTransaction(async (session) => {

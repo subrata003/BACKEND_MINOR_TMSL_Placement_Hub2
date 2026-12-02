@@ -1,23 +1,21 @@
 const router = require('express').Router();
-const transporter = require("../utils/mailer_test");
-const crypto = require("crypto");
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
 const User = require('../models/User');
 const Student = require('../models/Student');
+const OtpVerification = require('../models/OtpVerification');
+const PasswordReset = require('../models/PasswordReset');
 const { protect } = require('../middleware/auth');
 const asyncHandler = require('../utils/asyncHandler');
+const { sendMail, template, esc } = require('../utils/mailer');
+const emailTemplate = require('../utils/emailTemplate');
 
-const mailer = require('../utils/mailer');
-
-const { sendMail, template } = require('../utils/mailer');
-
-// const crypto = require('crypto');
-const bcrypt = require('bcryptjs');
-const OtpVerification = require('../models/OtpVerification');
-
-
-const PasswordReset = require("../models/PasswordReset");
-const emailTemplate = require("../utils/emailTemplate");
+const getResetSecret = () => {
+  const secret = process.env.RESET_OTP_SECRET || process.env.JWT_SECRET;
+  if (!secret) throw new Error('RESET_OTP_SECRET or JWT_SECRET must be configured');
+  return secret;
+};
 
 
 const sign = (user) =>
@@ -112,17 +110,21 @@ router.post('/register', asyncHandler(async (req, res) => {
     );
 
     // 7. Send OTP email
-    await sendMail({
+    const emailRes = await sendMail({
       to: normalizedEmail,
       subject: 'Campus Placement Portal - Email Verification',
-      text: `Hi ${name}, your OTP is ${otp}. It is valid for 5 minutes.`,
+      text: `Hi ${name.trim()}, your OTP is ${otp}. It is valid for 5 minutes.`,
       html: template(
-        `Welcome, ${name}!`,
+        `Welcome, ${esc(name.trim())}!`,
         `Your email verification OTP is <h2>${otp}</h2>
          <p>This OTP is valid for 5 minutes.</p>
          <p>Please do not share it with anyone.</p>`
       )
     });
+
+    if (process.env.EMAIL_ENABLED === 'true' && !emailRes?.success) {
+      throw new Error(emailRes?.error || 'Failed to send verification email');
+    }
 
   } catch (error) {
 
@@ -151,7 +153,7 @@ router.post('/register', asyncHandler(async (req, res) => {
 router.post('/login', asyncHandler(async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) return res.status(400).json({ message: 'Email and password are required' });
-  const user = await User.findOne({ email: email.toLowerCase() }).select('+password');
+  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+password');
   if (!user || !(await user.matchPassword(password))) {
     return res.status(401).json({ message: 'Invalid email or password' });
   }
@@ -358,7 +360,10 @@ router.get('/me', protect, (req, res) => res.json({ user: payload(req.user) }));
 // forget password part
 
 router.post("/forgot-password", asyncHandler(async (req, res) => {
-  const email = req.body.email.trim().toLowerCase();
+  if (!req.body.email) {
+    return res.status(400).json({ message: "Email is required" });
+  }
+  const email = String(req.body.email).trim().toLowerCase();
 
   const user = await User.findOne({ email });
 
@@ -371,7 +376,7 @@ router.post("/forgot-password", asyncHandler(async (req, res) => {
   const otp = crypto.randomInt(100000, 1000000).toString();
 
   const otpHash = crypto
-    .createHmac("sha256", process.env.RESET_OTP_SECRET)
+    .createHmac("sha256", getResetSecret())
     .update(otp)
     .digest("hex");
 
@@ -387,7 +392,7 @@ router.post("/forgot-password", asyncHandler(async (req, res) => {
     { upsert: true, new: true, runValidators: true }
   );
 
-  const emailSent = await mailer.sendMail({
+  await sendMail({
     to: user.email,
     subject: "Placement Hub - Password Reset OTP",
 
@@ -400,7 +405,7 @@ router.post("/forgot-password", asyncHandler(async (req, res) => {
       <p>Your OTP is:</p>
 
       <h1 style="color:#4f46e5;letter-spacing:8px">
-        ${mailer.esc(otp)}
+        ${esc(otp)}
       </h1>
 
       <p>This OTP is valid for <b>5 minutes</b>.</p>
@@ -475,15 +480,16 @@ router.post("/reset-password", asyncHandler(async (req, res) => {
 
   // Hash entered OTP
   const enteredHash = crypto
-    .createHmac("sha256", process.env.RESET_OTP_SECRET)
-    .update(otp)
+    .createHmac("sha256", getResetSecret())
+    .update(String(otp).trim())
     .digest("hex");
 
   // Verify OTP safely
-  const valid = crypto.timingSafeEqual(
-    Buffer.from(enteredHash, "hex"),
-    Buffer.from(reset.otpHash, "hex")
-  );
+  const enteredBuf = Buffer.from(enteredHash, "hex");
+  const storedBuf = Buffer.from(reset.otpHash, "hex");
+  const valid =
+    enteredBuf.length === storedBuf.length &&
+    crypto.timingSafeEqual(enteredBuf, storedBuf);
 
   if (!valid) {
     reset.otpAttempts += 1;

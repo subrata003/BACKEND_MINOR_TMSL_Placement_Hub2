@@ -21,6 +21,7 @@ router.post('/', authorize('student'), asyncHandler(async (req, res) => {
     Student.findOne({ user: req.user._id }),
     Job.findById(jobId).populate('company', 'name'),
   ]);
+  if (!student) return res.status(404).json({ message: 'Student profile not found' });
   if (!job) return res.status(404).json({ message: 'Job not found' });
   if (job.resultDeclared) return res.status(400).json({ message: 'Final results declared. Applications closed.' });
 
@@ -51,6 +52,7 @@ router.post('/', authorize('student'), asyncHandler(async (req, res) => {
 // ── Student: my applications ─────────────────────────────────────
 router.get('/my', authorize('student'), asyncHandler(async (req, res) => {
   const student = await Student.findOne({ user: req.user._id });
+  if (!student) return res.status(404).json({ message: 'Student profile not found' });
   const apps = await Application.find({ student: student._id })
     .populate({ path: 'job', select: 'title package deadline company resultDeclared', populate: { path: 'company', select: 'name' } })
     .sort({ createdAt: -1 });
@@ -60,6 +62,7 @@ router.get('/my', authorize('student'), asyncHandler(async (req, res) => {
 // ── Student: withdraw ────────────────────────────────────────────
 router.patch('/:id/withdraw', authorize('student'), asyncHandler(async (req, res) => {
   const student = await Student.findOne({ user: req.user._id });
+  if (!student) return res.status(404).json({ message: 'Student profile not found' });
   const app = await Application.findOne({ _id: req.params.id, student: student._id });
   if (!app) return res.status(404).json({ message: 'Application not found' });
   if (FINAL.includes(app.status)) return res.status(400).json({ message: `Cannot withdraw: application is ${app.status}` });

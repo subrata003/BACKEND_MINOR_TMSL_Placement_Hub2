@@ -31,6 +31,6 @@ exports.checkEligibility = (student, job) => {
 exports.missingProfileFields = (student) => {
   const required = ['department', 'degree', 'passingYear', 'cgpa', 'percentage'];
   const missing = required.filter((f) => student[f] === undefined || student[f] === null || student[f] === '');
-  if (!student.resume) missing.push('resume');
+  if (!student.resume?.url) missing.push('resume');
   return missing;
 };

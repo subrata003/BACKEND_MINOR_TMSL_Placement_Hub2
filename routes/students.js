@@ -49,6 +49,7 @@ router.put('/me', authorize('student'), asyncHandler(async (req, res) => {
     student[f] = NUMERIC.includes(f) ? (v === '' || v === null ? undefined : Number(v)) : v;
   }
   await student.save();
+  await student.populate('user', 'email');
   res.json(student);
 }));
 
@@ -75,6 +76,9 @@ router.post(
         });
 
         if (!student) {
+            if (req.file?.path && fs.existsSync(req.file.path)) {
+                fs.unlinkSync(req.file.path);
+            }
             return res.status(404).json({
                 success: false,
                 message: "Student profile not found"
@@ -141,7 +145,8 @@ router.post(
         return res.status(200).json({
             success: true,
             message: "Resume uploaded successfully",
-            resume: student.resume
+            resume: student.resume,
+            profileCompletion: student.profileCompletion
         });
     })
 );
@@ -178,7 +183,11 @@ router.get('/:id', authorize('admin'), asyncHandler(async (req, res) => {
 router.delete('/:id', authorize('admin'), asyncHandler(async (req, res) => {
   const student = await Student.findById(req.params.id);
   if (!student) return res.status(404).json({ message: 'Student not found' });
-  if (student.resume) fs.unlink(path.join(__dirname, '..', student.resume), () => {});
+  if (student.resume?.publicId) {
+    await deleteFromeCloudinary(student.resume.publicId, 'raw');
+  } else if (typeof student.resume === 'string' && student.resume) {
+    fs.unlink(path.join(__dirname, '..', student.resume), () => {});
+  }
   await Promise.all([
     Application.deleteMany({ student: student._id }),
     Interview.deleteMany({ student: student._id }),

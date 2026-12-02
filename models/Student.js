@@ -45,7 +45,10 @@ studentSchema.index({ department: 1, passingYear: 1, cgpa: -1 });
 
 studentSchema.virtual('profileCompletion').get(function () {
   const fields = ['rollNumber', 'phone', 'department', 'degree', 'passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'resume'];
-  const filled = fields.filter((f) => this[f] !== undefined && this[f] !== null && this[f] !== '').length;
+  const filled = fields.filter((f) => {
+    if (f === 'resume') return Boolean(this.resume?.url);
+    return this[f] !== undefined && this[f] !== null && this[f] !== '';
+  }).length;
   return Math.round((filled / fields.length) * 100);
 });
 

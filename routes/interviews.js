@@ -50,6 +50,7 @@ router.get('/', authorize('admin'), asyncHandler(async (req, res) => {
 // ── Student: my interviews ───────────────────────────────────────
 router.get('/my', authorize('student'), asyncHandler(async (req, res) => {
   const student = await Student.findOne({ user: req.user._id });
+  if (!student) return res.status(404).json({ message: 'Student profile not found' });
   const interviews = await Interview.find({ student: student._id }).populate(populateJob).sort({ date: 1 });
   res.json(interviews);
 }));
@@ -105,6 +106,13 @@ router.patch('/:id/cancel', authorize('admin'), asyncHandler(async (req, res) =>
 router.delete('/:id', authorize('admin'), asyncHandler(async (req, res) => {
   const iv = await Interview.findByIdAndDelete(req.params.id);
   if (!iv) return res.status(404).json({ message: 'Interview not found' });
+  const hasOtherScheduled = await Interview.exists({ application: iv.application, status: 'Scheduled' });
+  if (!hasOtherScheduled) {
+    await Application.findOneAndUpdate(
+      { _id: iv.application, status: 'Interview Scheduled' },
+      { status: 'Shortlisted' }
+    );
+  }
   res.json({ message: 'Interview deleted' });
 }));
 
