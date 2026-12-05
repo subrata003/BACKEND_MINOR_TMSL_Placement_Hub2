@@ -1,13 +1,13 @@
 const router = require('express').Router();
-const Student     = require('../models/Student');
-const Company     = require('../models/Company');
-const Job         = require('../models/Job');
+const Student = require('../models/Student');
+const Company = require('../models/Company');
+const Job = require('../models/Job');
 const Application = require('../models/Application');
-const Interview   = require('../models/Interview');
-const Result      = require('../models/Result');
-const { protect, authorize }   = require('../middleware/auth');
-const asyncHandler             = require('../utils/asyncHandler');
-const { checkEligibility }     = require('../utils/eligibility');
+const Interview = require('../models/Interview');
+const Result = require('../models/Result');
+const { protect, authorize } = require('../middleware/auth');
+const asyncHandler = require('../utils/asyncHandler');
+const { checkEligibility } = require('../utils/eligibility');
 
 router.use(protect);
 
@@ -48,27 +48,392 @@ router.get('/admin', authorize('admin'), asyncHandler(async (req, res) => {
 }));
 
 // ── Admin reports ─────────────────────────────────────────────────
+
+
 router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
-  const [byDepartment, byCompany, pkg, byStatus] = await Promise.all([
+
+  const currentYear = Number(req.query.year) || new Date().getFullYear();
+  const previousYear = currentYear - 1;
+
+  // Run all database queries simultaneously
+  const [
+    departmentData,
+    byCompany,
+    pkg,
+    byStatus,
+    companyHistory
+  ] = await Promise.all([
+
+    // 1. Department-wise student and placement report
     Student.aggregate([
-      { $group: { _id: { $ifNull: ['$department', 'Unspecified'] }, total: { $sum: 1 }, placed: { $sum: { $cond: [{ $eq: ['$placementStatus', 'Placed'] }, 1, 0] } } } },
-      { $sort: { _id: 1 } },
+      {
+        $match: {
+          passingYear: { $exists: true, $ne: null }
+        }
+      },
+      {
+        $group: {
+          _id: {
+            department: {
+              $ifNull: ['$department', 'Unspecified']
+            },
+            year: '$passingYear'
+          },
+
+          totalStudents: { $sum: 1 },
+
+          placedStudents: {
+            $sum: {
+              $cond: [
+                { $eq: ['$placementStatus', 'Placed'] },
+                1,
+                0
+              ]
+            }
+          }
+        }
+      },
+      {
+        $project: {
+          department: '$_id.department',
+          year: '$_id.year',
+          totalStudents: 1,
+          placedStudents: 1,
+          notPlaced: {
+            $subtract: ['$totalStudents', '$placedStudents']
+          },
+          placementPercentage: {
+            $cond: [
+              { $gt: ['$totalStudents', 0] },
+              {
+                $round: [
+                  {
+                    $multiply: [
+                      {
+                        $divide: [
+                          '$placedStudents',
+                          '$totalStudents'
+                        ]
+                      },
+                      100
+                    ]
+                  },
+                  2
+                ]
+              },
+              0
+            ]
+          },
+          unplacedPercentage: {
+            $cond: [
+              { $gt: ['$totalStudents', 0] },
+              {
+                $round: [
+                  {
+                    $multiply: [
+                      {
+                        $divide: [
+                          '$notPlaced',
+                          '$totalStudents'
+                        ]
+                      },
+                      100
+                    ]
+                  },
+                  2
+                ]
+              },
+              0
+            ]
+          }
+
+
+        }
+      },
+      { $sort: { year: 1, department: 1 } }
     ]),
+
+    // 2. Company-wise selected students
     Result.aggregate([
       { $match: { status: 'Selected' } },
-      { $lookup: { from: 'jobs',      localField: 'job',         foreignField: '_id', as: 'job'     } }, { $unwind: '$job' },
-      { $lookup: { from: 'companies', localField: 'job.company', foreignField: '_id', as: 'company' } }, { $unwind: '$company' },
-      { $group: { _id: '$company.name', selected: { $sum: 1 }, avgPackage: { $avg: '$package' } } },
-      { $sort: { selected: -1 } },
+
+      {
+        $lookup: {
+          from: 'jobs',
+          localField: 'job',
+          foreignField: '_id',
+          as: 'job'
+        }
+      },
+      { $unwind: '$job' },
+
+      {
+        $lookup: {
+          from: 'companies',
+          localField: 'job.company',
+          foreignField: '_id',
+          as: 'company'
+        }
+      },
+      { $unwind: '$company' },
+
+      {
+        $group: {
+          _id: '$company.name',
+          companyId: { $first: '$company._id' },
+          selected: { $sum: 1 },
+          avgPackage: { $avg: '$package' }
+        }
+      },
+
+      { $sort: { selected: -1 } }
     ]),
+
+    // 3. Package statistics
     Result.aggregate([
-      { $match: { status: 'Selected', package: { $ne: null } } },
-      { $group: { _id: null, highest: { $max: '$package' }, average: { $avg: '$package' }, lowest: { $min: '$package' } } },
+      {
+        $match: {
+          status: 'Selected',
+          package: { $ne: null }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          highest: { $max: '$package' },
+          average: { $avg: '$package' },
+          lowest: { $min: '$package' }
+        }
+      }
     ]),
-    Application.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+
+    // 4. Application status report
+    Application.aggregate([
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 }
+        }
+      }
+    ]),
+
+    // 5. Company job posting history year-wise
+    Job.aggregate([
+      {
+        $match: {
+          createdAt: { $exists: true, $ne: null }
+        }
+      },
+      {
+        $lookup: {
+          from: 'companies',
+          localField: 'company',
+          foreignField: '_id',
+          as: 'company'
+        }
+      },
+      { $unwind: '$company' },
+
+      {
+        $group: {
+          _id: {
+            companyId: '$company._id',
+            companyName: '$company.name',
+            year: {
+              $year: {
+                date: '$createdAt',
+                timezone: 'Asia/Kolkata'
+              }
+            }
+          },
+          totalJobs: { $sum: 1 }
+        }
+      },
+
+      { $sort: { '_id.year': 1 } }
+    ])
+
   ]);
-  res.json({ byDepartment, byCompany, packageStats: pkg[0] || { highest: 0, average: 0, lowest: 0 }, byStatus });
+
+  // 6. Format department-wise report
+
+  const departmentReport = departmentData.map(item => ({
+    department: item.department,
+    year: item.year,
+    totalStudents: item.totalStudents,
+    placedStudents: item.placedStudents,
+    notPlaced: item.notPlaced,
+    placementPercentage: item.placementPercentage,
+    unplacedPercentage: item.unplacedPercentage
+  }));
+
+  // 7. Previous year vs current year comparison
+
+  const yearComparison = departmentReport
+    .filter(item => item.year === currentYear)
+    .map(current => {
+
+      const previous = departmentReport.find(item =>
+        item.department === current.department &&
+        item.year === previousYear
+      );
+
+      const previousPlaced = previous?.placedStudents || 0;
+
+      const difference =
+        current.placedStudents - previousPlaced;
+
+      return {
+        department: current.department,
+
+        previousYear,
+        currentYear,
+
+        previousTotalStudents: previous?.totalStudents || 0,
+        currentTotalStudents: current.totalStudents,
+
+        previousPlacedStudents: previousPlaced,
+        currentPlacedStudents: current.placedStudents,
+
+        placedDifference: difference,
+
+        // Growth in actual placed students
+        placedGrowthPercentage: previousPlaced > 0
+          ? Number(
+            ((difference / previousPlaced) * 100).toFixed(2)
+          )
+          : null,
+
+        previousPlacementPercentage:
+          previous?.placementPercentage || 0,
+
+        currentPlacementPercentage:
+          current.placementPercentage,
+
+        // Difference in percentage points
+        percentagePointChange: Number(
+          (
+            current.placementPercentage -
+            (previous?.placementPercentage || 0)
+          ).toFixed(2)
+        ),
+
+        status: difference > 0
+          ? 'Improved'
+          : difference < 0
+            ? 'Declined'
+            : 'No Change'
+      };
+    });
+
+  // 8. Company tracking
+
+  const currentCompanies = companyHistory.filter(
+    item => item._id.year === currentYear
+  );
+
+  const previousCompanies = companyHistory.filter(
+    item => item._id.year === previousYear
+  );
+
+  const currentIds = new Set(
+    currentCompanies.map(item => String(item._id.companyId))
+  );
+
+  const previousIds = new Set(
+    previousCompanies.map(item => String(item._id.companyId))
+  );
+
+  // Companies present in previous year but absent this year
+  const missingCompanies = previousCompanies
+    .filter(item =>
+      !currentIds.has(String(item._id.companyId))
+    )
+    .map(item => ({
+      companyId: item._id.companyId,
+      companyName: item._id.companyName,
+      previousYear,
+      currentYear,
+      previousJobs: item.totalJobs,
+      status: 'Missing'
+    }));
+
+  // Companies appearing this year but not last year
+  const newOrReturning = currentCompanies.filter(
+    item => !previousIds.has(String(item._id.companyId))
+  );
+
+  // Identify genuinely new companies vs returning companies
+  const newCompanies = newOrReturning.filter(item =>
+    !companyHistory.some(old =>
+      String(old._id.companyId) === String(item._id.companyId) &&
+      old._id.year < previousYear
+    )
+  ).map(item => ({
+    companyId: item._id.companyId,
+    companyName: item._id.companyName,
+    year: currentYear,
+    status: 'New'
+  }));
+
+  const returnedCompanies = newOrReturning.filter(item =>
+    companyHistory.some(old =>
+      String(old._id.companyId) === String(item._id.companyId) &&
+      old._id.year < previousYear
+    )
+  ).map(item => ({
+    companyId: item._id.companyId,
+    companyName: item._id.companyName,
+    year: currentYear,
+    status: 'Returned'
+  }));
+
+  // 9. Preserve existing byDepartment report format
+  const byDepartment = departmentReport.map(item => ({
+    _id: {
+      department: item.department,
+      year: item.year
+    },
+    total: item.totalStudents,
+    placed: item.placedStudents,
+    notPlaced: item.notPlaced,
+    placementPercentage: item.placementPercentage,
+    unplacedPercentage: item.unplacedPercentage
+  }));
+
+  // 10. Final API response
+
+ res.json({
+  success: true,
+
+  currentYear,
+  previousYear,
+
+  byDepartment,
+  byCompany,
+
+  packageStats: pkg[0] || {
+    highest: 0,
+    average: 0,
+    lowest: 0
+  },
+
+  byStatus,
+
+  departmentReport,
+  yearComparison,
+
+  companyTracking: {
+    missingCompanies,
+    newCompanies,
+    returnedCompanies,
+    companyHistory
+  }
+});
+
 }));
+
+
 
 // ── Student dashboard ─────────────────────────────────────────────
 router.get('/student', authorize('student'), asyncHandler(async (req, res) => {
@@ -85,19 +450,19 @@ router.get('/student', authorize('student'), asyncHandler(async (req, res) => {
       .lean(),
   ]);
 
-  const appliedIds    = new Set(apps.map((a) => String(a.job)));
-  const eligibleJobs  = jobs.filter((j) => checkEligibility(student, j).eligible && j.status === 'Open');
-  const byStatus      = {};
+  const appliedIds = new Set(apps.map((a) => String(a.job)));
+  const eligibleJobs = jobs.filter((j) => checkEligibility(student, j).eligible && j.status === 'Open');
+  const byStatus = {};
   apps.forEach((a) => { byStatus[a.status] = (byStatus[a.status] || 0) + 1; });
 
   res.json({
     profileCompletion: student.profileCompletion,
-    placementStatus:   student.placementStatus,
-    placedCompany:     student.placedCompany,
-    openJobs:          jobs.filter((j) => j.status === 'Open').length,
-    eligibleJobs:      eligibleJobs.length,
+    placementStatus: student.placementStatus,
+    placedCompany: student.placedCompany,
+    openJobs: jobs.filter((j) => j.status === 'Open').length,
+    eligibleJobs: eligibleJobs.length,
     notAppliedEligible: eligibleJobs.filter((j) => !appliedIds.has(String(j._id))).length,
-    applications:      apps.length,
+    applications: apps.length,
     byStatus,
     upcomingInterviews: interviews.filter((i) => new Date(i.date) >= new Date(now.toDateString())).length,
     scheduledInterviews: interviews,
