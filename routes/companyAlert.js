@@ -412,7 +412,7 @@ router.post(
 const startCompanyAlertScheduler = () => {
 
   cron.schedule(
-    '* * * * *',
+    '0 9 * * *',
     async () => {
 
       console.log('Company alert cron started');
