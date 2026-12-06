@@ -513,3 +513,45 @@ exports.sendMailBatch = async (
 
   return results;
 };
+
+// ─── 10. comapy activity alert eamil ─────────────────────────────────────
+exports.companyActivityAlertTemplate = ({
+  companyName,
+  alertType,
+  totalJobs,
+  lastJobDate,
+  reminderDate
+}) => {
+  return layout(`
+    <h2 style="margin:0 0 16px">
+      Company Activity Alert
+    </h2>
+
+    <p>
+      <strong>${esc(companyName)}</strong>
+      has not posted any jobs in the target period.
+    </p>
+
+    <p>
+      <strong>Comparison Type:</strong>
+      ${esc(alertType)}
+    </p>
+
+    <p>
+      <strong>Previous Jobs:</strong>
+      ${esc(totalJobs)}
+    </p>
+
+    <p>
+      <strong>Last Job Date:</strong>
+      ${esc(lastJobDate || 'Not available')}
+    </p>
+
+    <p>
+      <strong>Reminder Date:</strong>
+      ${esc(reminderDate)}
+    </p>
+
+    <p>Please contact this company for an update.</p>
+  `);
+};

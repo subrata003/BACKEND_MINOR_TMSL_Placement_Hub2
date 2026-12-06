@@ -9,6 +9,7 @@ const morgan = require('morgan');
 const connectDB = require('./config/db');
 const { notFound, errorHandler } = require('./middleware/error');
 const { expireJobs } = require('./utils/deadlineGuard');
+const adminCompanyAlert = require('./routes/companyAlert');
 
 // Ensure upload dirs exist
 fs.mkdirSync(path.join(__dirname, 'uploads', 'resumes'), { recursive: true });
@@ -34,6 +35,7 @@ app.use('/api/notifications', require('./routes/notifications'));
 
 app.use('/api/dashboard', require('./routes/dashboard'));
 app.use('/api/bulk', require('./routes/bulkOps'));
+app.use('/api/admin', adminCompanyAlert);
 
 
 app.use(notFound);
