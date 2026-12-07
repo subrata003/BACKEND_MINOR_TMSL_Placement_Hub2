@@ -1,5 +1,6 @@
 const dns = require("node:dns");
 
+
 // Fix Node.js DNS SRV resolution
 dns.setServers(["8.8.8.8", "8.8.4.4"]);
 

@@ -5,6 +5,8 @@ const cron = require('node-cron');
 const router = express.Router();
 
 const Job = require('../models/Job');
+const Notification = require('../models/Notification');
+const User = require('../models/User');
 const CompanyAlert = require('../models/CompanyAlert');
 
 const {
@@ -43,7 +45,7 @@ const checkCompanyAlerts = async () => {
   // Reusable comparison function
   const compareCompanies = async ({
     alertKey,
-    alertType, 
+    alertType,
     sourceStart,
     sourceEnd,
     targetStart,
@@ -175,9 +177,34 @@ const checkCompanyAlerts = async () => {
         continue;
       }
 
-      // Send email
+      // Company name
       const companyName = company.companyName || 'Unknown Company';
+      
+      // Create notification message
+      const notificationMessage =
+        `${companyName} has not posted any jobs in the target period. ` +
+        `Comparison Type: ${alertType}. ` +
+        `Previous Jobs: ${company.totalJobs}. ` +
+        `Last Job Date: ${company.lastJobDate
+          ? company.lastJobDate.toDateString()
+          : 'Not available'
+        }. ` +
+        `Reminder Date: ${reminderDate.toDateString()}. ` +
+        `Please contact this company for an update.`;
 
+      // Find admin users
+      const admins = await User.find({ role: 'admin' }).select('_id');
+
+      // Create dashboard notifications
+      await Notification.insertMany(
+        admins.map(admin => ({
+          user: admin._id,
+          title: 'Company Activity Alert',
+          message: notificationMessage
+        }))
+      );
+
+      // send mail
       const result = await sendMail({
         to: process.env.ADMIN_EMAIL,
 
@@ -193,13 +220,7 @@ const checkCompanyAlerts = async () => {
           reminderDate: reminderDate.toDateString()
         })
       });
-      if (result.success) {
-        alert.emailSent = true;
-        alert.sentAt = new Date();
-        await alert.save();
-      } else {
-        console.error('Email sending failed:', result.error);
-      }
+     
       // Save email status
       if (result.success) {
 
