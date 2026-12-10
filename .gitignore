@@ -1,3 +1,7 @@
 node_modules
 .env
+uploads/*
+!uploads/resumes/
+uploads/resumes/*
+!uploads/resumes/.gitkeep
 

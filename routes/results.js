@@ -32,42 +32,90 @@ router.post('/', authorize('admin'), asyncHandler(async (req, res) => {
 
   const rawPkg = req.body.package;
   const pkg = rawPkg !== undefined && rawPkg !== '' ? Number(rawPkg) : app.job.package;
-  if (rawPkg !== undefined && rawPkg !== '' && Number.isNaN(pkg)) {
+  if (rawPkg !== undefined && rawPkg !== '' && (Number.isNaN(pkg) || pkg < 0)) {
     return res.status(400).json({ message: 'Invalid package value' });
   }
+
+  const updateOp =
+    status === 'Selected'
+      ? {
+          $set: {
+            application: app._id,
+            student: app.student._id,
+            job: app.job._id,
+            status,
+            package: pkg,
+            remarks,
+            declaredBy: req.user._id,
+          },
+        }
+      : {
+          $set: {
+            application: app._id,
+            student: app.student._id,
+            job: app.job._id,
+            status,
+            remarks,
+            declaredBy: req.user._id,
+          },
+          $unset: { package: 1 },
+        };
+
   const result = await Result.findOneAndUpdate(
     { application: app._id },
-    { application: app._id, student: app.student._id, job: app.job._id, status, package: status === 'Selected' ? pkg : undefined, remarks, declaredBy: req.user._id },
+    updateOp,
     { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true }
   );
 
   app.status = status;
   await app.save();
 
+  const companyName = app.job.company?.name || 'the company';
+
   if (status === 'Selected') {
     await Student.findByIdAndUpdate(app.student._id, {
-      placementStatus: 'Placed', placedCompany: app.job.company.name, placedPackage: pkg,
+      placementStatus: 'Placed',
+      placedCompany: companyName,
+      placedPackage: pkg,
     });
+  } else {
+    const otherSelected = await Result.findOne({
+      student: app.student._id,
+      status: 'Selected',
+      _id: { $ne: result._id },
+    }).populate({ path: 'job', populate: { path: 'company', select: 'name' } });
+
+    if (!otherSelected) {
+      await Student.findByIdAndUpdate(app.student._id, {
+        $set: { placementStatus: 'Unplaced' },
+        $unset: { placedCompany: 1, placedPackage: 1 },
+      });
+    }
   }
 
-  // Email
+  // In-app notification (email sent below with finalResultTemplate)
   const userDoc = await User.findById(app.student.user).select('email');
   const portalUrl = process.env.CLIENT_URL || 'http://localhost:5173';
   const msg = status === 'Selected'
-    ? `Congratulations! You have been selected by ${app.job.company.name} for ${app.job.title}.`
-    : `Thank you for applying to ${app.job.company.name}. You were not selected this time.`;
-  notify(app.student.user, status === 'Selected' ? '🎉 Congratulations! You are Selected' : 'Result Declared', msg);
+    ? `Congratulations! You have been selected by ${companyName} for ${app.job.title}.`
+    : `Thank you for applying to ${companyName}. You were not selected this time.`;
+  await notify(
+    app.student.user,
+    status === 'Selected' ? '🎉 Congratulations! You are Selected' : 'Result Declared',
+    msg,
+    { sendEmail: false }
+  );
   if (userDoc?.email) {
-    sendMail({
+    await sendMail({
       to: userDoc.email,
       subject: `[Placement Cell] Result — ${app.job.title}`,
       text: msg,
       html: finalResultTemplate({
         studentName: app.student.name,
-        companyName: app.job.company.name,
+        companyName,
         jobTitle:    app.job.title,
         status,
-        packageLPA:  pkg ? `${pkg} LPA` : null,
+        packageLPA:  pkg !== undefined && pkg !== null ? `${pkg} LPA` : null,
         remarks,
         portalUrl,
       }),

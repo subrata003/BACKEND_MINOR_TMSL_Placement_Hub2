@@ -10,7 +10,7 @@ const User = require('../models/User');
 const CompanyAlert = require('../models/CompanyAlert');
 
 const {
-  authenticate,
+  protect,
   authorize
 } = require('../middleware/auth');
 const asyncHandler = require('../utils/asyncHandler');
@@ -30,8 +30,18 @@ const getMonthRange = (year, month) => {
 };
 
 
+let isCheckingAlerts = false;
+
 // Main function: Compare company activity
 const checkCompanyAlerts = async () => {
+  if (isCheckingAlerts) {
+    return {
+      skipped: true,
+      message: 'Company alert check already in progress',
+    };
+  }
+  isCheckingAlerts = true;
+  try {
 
   const now = new Date();
 
@@ -111,12 +121,6 @@ const checkCompanyAlerts = async () => {
         }
       }).select('company createdAt');
 
-      console.log('Company:', company.companyName);
-      console.log('Company ID:', company.companyId);
-      console.log('Target start:', targetStart);
-      console.log('Target end:', targetEnd);
-      console.log('Jobs found:', currentJobs);
-
       if (currentJobs.length > 0) {
         skippedCompanies.push({
           companyName: company.companyName,
@@ -193,57 +197,60 @@ const checkCompanyAlerts = async () => {
         `Please contact this company for an update.`;
 
       // Find admin users
-      const admins = await User.find({ role: 'admin' }).select('_id');
+      const admins = await User.find({ role: 'admin' }).select('_id email');
+      const recipientEmail =
+        process.env.ADMIN_EMAIL ||
+        admins.map((a) => a.email).filter(Boolean).join(',');
 
-      // Create dashboard notifications
-      await Notification.insertMany(
-        admins.map(admin => ({
-          user: admin._id,
-          title: 'Company Activity Alert',
-          message: notificationMessage
-        }))
-      );
+      let emailOk = process.env.EMAIL_ENABLED !== 'true';
+      let emailError = null;
 
-      // send mail
-      const result = await sendMail({
-        to: process.env.ADMIN_EMAIL,
+      if (process.env.EMAIL_ENABLED === 'true' && recipientEmail) {
+        const result = await sendMail({
+          to: recipientEmail,
+          subject: `${alertType}: ${companyName}`,
+          html: companyActivityAlertTemplate({
+            companyName,
+            alertType,
+            totalJobs: company.totalJobs,
+            lastJobDate: company.lastJobDate
+              ? company.lastJobDate.toDateString()
+              : 'Not available',
+            reminderDate: reminderDate.toDateString()
+          })
+        });
+        emailOk = Boolean(result?.success);
+        emailError = result?.error || null;
+      }
 
-        subject: `${alertType}: ${companyName}`,
-
-        html: companyActivityAlertTemplate({
-          companyName,
-          alertType,
-          totalJobs: company.totalJobs,
-          lastJobDate: company.lastJobDate
-            ? company.lastJobDate.toDateString()
-            : 'Not available',
-          reminderDate: reminderDate.toDateString()
-        })
-      });
-     
-      // Save email status
-      if (result.success) {
+      if (emailOk) {
+        // Create dashboard notifications only once when alert succeeds
+        if (admins.length > 0) {
+          await Notification.insertMany(
+            admins.map((admin) => ({
+              user: admin._id,
+              title: 'Company Activity Alert',
+              message: notificationMessage
+            }))
+          );
+        }
 
         alert.emailSent = true;
         alert.sentAt = new Date();
-
         await alert.save();
 
         alertsSent.push({
           companyName,
           alertType,
           totalJobs: company.totalJobs,
-          status: 'Email sent'
+          status: process.env.EMAIL_ENABLED === 'true' ? 'Email & notification sent' : 'Dashboard notification sent'
         });
-
       } else {
-
         failedEmails.push({
           companyName,
           alertType,
-          error: result.error || 'Email sending failed'
+          error: emailError || 'Email sending failed'
         });
-
       }
     }
 
@@ -406,6 +413,9 @@ const checkCompanyAlerts = async () => {
     skippedCompanies,
     failedEmails
   };
+  } finally {
+    isCheckingAlerts = false;
+  }
 };
 
 
@@ -415,7 +425,7 @@ const checkCompanyAlerts = async () => {
 
 router.post(
   '/check-company-alerts',
-  authenticate,
+  protect,
   authorize('admin'),
   asyncHandler(async (req, res) => {
 
@@ -434,7 +444,7 @@ router.post(
 const startCompanyAlertScheduler = () => {
 
   cron.schedule(
-    '* * * * *',  // at minute 0 of hour 9 (9:00 AM) every day Every month and every day of the week 
+    '0 9 * * *',  // 9:00 AM daily
     async () => {
 
       console.log('Company alert cron started');

@@ -26,26 +26,26 @@ router.post('/', authorize('student'), asyncHandler(async (req, res) => {
   if (job.resultDeclared) return res.status(400).json({ message: 'Final results declared. Applications closed.' });
 
   // Server-side deadline / status check (auto-expire first)
-  await expireJobs();
-  const freshJob = await Job.findById(jobId);
-  if (freshJob.status !== 'Open') {
-    return res.status(400).json({ message: freshJob.status === 'Expired' ? 'Application deadline has expired' : 'This drive is closed' });
-  }
-  if (new Date(freshJob.deadline) < new Date()) {
+  if (new Date(job.deadline) < new Date()) {
+    await expireJobs();
     return res.status(400).json({ message: 'Application deadline has passed' });
+  }
+  if (job.status !== 'Open') {
+    return res.status(400).json({ message: job.status === 'Expired' ? 'Application deadline has expired' : 'This drive is closed' });
   }
 
   const missing = missingProfileFields(student);
   if (missing.length) return res.status(400).json({ message: `Complete your profile first. Missing: ${missing.join(', ')}` });
 
-  const { eligible, reasons } = checkEligibility(student, freshJob);
+  const { eligible, reasons } = checkEligibility(student, job);
   if (!eligible) return res.status(403).json({ message: `Not eligible: ${reasons.join('; ')}` });
 
-  if (await Application.exists({ student: student._id, job: freshJob._id })) {
+  if (await Application.exists({ student: student._id, job: job._id })) {
     return res.status(409).json({ message: 'You have already applied for this job' });
   }
-  const application = await Application.create({ student: student._id, job: freshJob._id });
-  notify(req.user._id, 'Application submitted', `You applied to ${freshJob.title} at ${job.company.name}.`);
+  const application = await Application.create({ student: student._id, job: job._id });
+  const companyName = job.company?.name || 'the company';
+  await notify(req.user._id, 'Application submitted', `You applied to ${job.title} at ${companyName}.`);
   res.status(201).json(application);
 }));
 
@@ -90,10 +90,11 @@ router.patch('/:id/status', authorize('admin'), asyncHandler(async (req, res) =>
     return res.status(400).json({ message: 'Status must be Under Review, Shortlisted or Rejected' });
   }
   const app = await Application.findById(req.params.id).populate('student', 'user name').populate({ path: 'job', populate: 'company' });
-  if (!app) return res.status(404).json({ message: 'Application not found' });
+  if (!app || !app.student || !app.job) return res.status(404).json({ message: 'Application not found' });
   if (FINAL.includes(app.status)) return res.status(400).json({ message: `Application already ${app.status}` });
   if (app.job.resultDeclared) return res.status(400).json({ message: 'Final results declared. No further changes allowed.' });
 
+  const companyName = app.job.company?.name || 'the company';
   app.status = status;
 
   if (status === 'Rejected') {
@@ -101,18 +102,18 @@ router.patch('/:id/status', authorize('admin'), asyncHandler(async (req, res) =>
     app.rejectionReason = rejReason;
 
     const title = `Application Rejected — ${app.job.title}`;
-    const msg = `Your application for ${app.job.title} at ${app.job.company.name} has been rejected. Reason: ${rejReason}`;
+    const msg = `Your application for ${app.job.title} at ${companyName} has been rejected. Reason: ${rejReason}`;
     await notify(app.student.user, title, msg, { sendEmail: false });
 
     const userDoc = await User.findById(app.student.user).select('email');
     if (userDoc?.email) {
       const emailRes = await sendMail({
         to: userDoc.email,
-        subject: `[Placement Cell] Application Update — ${app.job.title} at ${app.job.company.name}`,
+        subject: `[Placement Cell] Application Update — ${app.job.title} at ${companyName}`,
         text: msg,
         html: applicationRejectionTemplate({
           studentName: app.student.name || 'Student',
-          companyName: app.job.company.name,
+          companyName,
           jobTitle: app.job.title,
           reason: rejReason,
           portalUrl: process.env.CLIENT_URL || 'http://localhost:5173',
@@ -125,7 +126,7 @@ router.patch('/:id/status', authorize('admin'), asyncHandler(async (req, res) =>
   }
 
   await app.save();
-  await notify(app.student.user, `Application ${status}`, `Your application for ${app.job.title} at ${app.job.company.name} is now "${status}".`);
+  await notify(app.student.user, `Application ${status}`, `Your application for ${app.job.title} at ${companyName} is now "${status}".`);
   res.json(app);
 }));
 

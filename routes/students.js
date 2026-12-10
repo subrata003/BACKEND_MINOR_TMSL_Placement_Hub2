@@ -8,12 +8,12 @@ const Application = require('../models/Application');
 const Interview = require('../models/Interview');
 const Result = require('../models/Result');
 const Notification = require('../models/Notification');
-const { protect, authorize, authenticate } = require('../middleware/auth');
+const { protect, authorize } = require('../middleware/auth');
 const upload = require('../middleware/upload');
 const asyncHandler = require('../utils/asyncHandler');
 const {
   uploadOnCloudinary,
-  deleteFromeCloudinary
+  deleteFromCloudinary
 } = require("../service/cloudinary.service");
 const { cloudinary } = require("../config/cloudinary");
 const { isValidPhone, PHONE_ERROR } = require('../utils/phoneValidator');
@@ -53,13 +53,17 @@ async function serveStudentResume(student, req, res) {
 
   let lastStatus = 502;
   for (const url of candidateUrls) {
-    const upstream = await fetch(url);
-    lastStatus = upstream.status;
-    if (upstream.ok) {
-      const arrayBuf = await upstream.arrayBuffer();
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', disposition);
-      return res.send(Buffer.from(arrayBuf));
+    try {
+      const upstream = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      lastStatus = upstream.status;
+      if (upstream.ok) {
+        const arrayBuf = await upstream.arrayBuffer();
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', disposition);
+        return res.send(Buffer.from(arrayBuf));
+      }
+    } catch (err) {
+      console.error('Resume fetch attempt failed:', err.message);
     }
   }
 
@@ -76,7 +80,7 @@ async function serveStudentResume(student, req, res) {
 
 router.use(protect);
 
-const EDITABLE = ['name', 'rollNumber', 'phone', 'department', 'degree', 'passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
+const EDITABLE = ['name', 'phone', 'department', 'degree', 'passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
 const NUMERIC = ['passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
 
 // ── Student: view own profile ────────────────────────────────────
@@ -115,7 +119,6 @@ router.put('/me', authorize('student'), asyncHandler(async (req, res) => {
 
 router.post(
   "/me/resume",
-  authenticate,
   authorize("student"),
   upload.single("resume"),
   asyncHandler(async (req, res) => {
@@ -127,8 +130,6 @@ router.post(
         message: "Please attach a PDF file"
       });
     }
-
-    let cloudinaryResult;
 
     try {
       // 1. Find logged-in student
@@ -159,9 +160,6 @@ router.post(
         });
       }
 
-      console.log("NEW RESUME:", cloudinaryResult.public_id);
-      console.log("OLD RESUME:", oldPublicId);
-
       //  Update student document
       student.resume = {
         url: cloudinaryResult.secure_url,
@@ -174,7 +172,7 @@ router.post(
       } catch (error) {
 
         // Database save failed: delete NEW uploaded resume
-        await deleteFromeCloudinary(
+        await deleteFromCloudinary(
           cloudinaryResult.public_id,
           "raw"
         );
@@ -196,8 +194,7 @@ router.post(
       ) {
         setImmediate(async () => {
           try {
-            await deleteFromeCloudinary(oldPublicId, "raw");
-            console.log("Old resume deleted:", oldPublicId);
+            await deleteFromCloudinary(oldPublicId, "raw");
           } catch (error) {
             console.error(
               "Old resume cleanup failed:",
@@ -239,8 +236,14 @@ router.get('/', authorize('admin'), asyncHandler(async (req, res) => {
     q.$or = [{ name: rx }, { rollNumber: rx }];
   }
   if (department) q.department = new RegExp(`^${department.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-  if (passingYear) q.passingYear = Number(passingYear);
-  if (minCgpa) q.cgpa = { $gte: Number(minCgpa) };
+  if (passingYear !== undefined && passingYear !== '') {
+    const py = Number(passingYear);
+    if (!Number.isNaN(py)) q.passingYear = py;
+  }
+  if (minCgpa !== undefined && minCgpa !== '') {
+    const cgpa = Number(minCgpa);
+    if (!Number.isNaN(cgpa)) q.cgpa = { $gte: cgpa };
+  }
   if (placementStatus) q.placementStatus = placementStatus;
 
   const [students, total] = await Promise.all([
@@ -265,7 +268,10 @@ router.delete('/:id', authorize('admin'), asyncHandler(async (req, res) => {
   const student = await Student.findById(req.params.id);
   if (!student) return res.status(404).json({ message: 'Student not found' });
   if (student.resume?.publicId) {
-    await deleteFromeCloudinary(student.resume.publicId, 'raw');
+    const delRes = await deleteFromCloudinary(student.resume.publicId, 'raw');
+    if (!delRes?.success) {
+      console.error('Failed to delete student resume from Cloudinary:', delRes?.message);
+    }
   } else if (typeof student.resume === 'string' && student.resume) {
     fs.unlink(path.join(__dirname, '..', student.resume), () => { });
   }

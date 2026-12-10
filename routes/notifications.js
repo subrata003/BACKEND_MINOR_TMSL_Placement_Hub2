@@ -1,6 +1,6 @@
 const router = require('express').Router();
 const Notification = require('../models/Notification');
-const { protect, authenticate, authorize } = require('../middleware/auth');
+const { protect, authorize } = require('../middleware/auth');
 const asyncHandler = require('../utils/asyncHandler');
 
 router.use(protect);
@@ -15,31 +15,24 @@ router.patch('/read-all', asyncHandler(async (req, res) => {
   res.json({ message: 'All marked as read' });
 }));
 
+const getAdminAlertNotifications = asyncHandler(async (req, res) => {
+  const notifications = await Notification.find({
+    user: req.user._id,
+  }).sort({ createdAt: -1 });
 
-router.get(
-  '/alter-notifications',
-  authenticate,
-  authorize('admin'),
-  asyncHandler(async (req, res) => {
+  const unreadCount = await Notification.countDocuments({
+    user: req.user._id,
+    read: false,
+  });
 
-    const notifications = await Notification.find({
-      user: req.user._id
-    }).sort({ createdAt: -1 });
+  res.status(200).json({
+    success: true,
+    unreadCount,
+    notifications,
+  });
+});
 
-    const unreadCount = await Notification.countDocuments({
-      user: req.user._id,
-      read: false
-    });
-
-    res.status(200).json({
-      success: true,
-      unreadCount,
-      notifications
-    });
-
-  })
-);
-
-
+router.get('/alter-notifications', authorize('admin'), getAdminAlertNotifications);
+router.get('/alert-notifications', authorize('admin'), getAdminAlertNotifications);
 
 module.exports = router;

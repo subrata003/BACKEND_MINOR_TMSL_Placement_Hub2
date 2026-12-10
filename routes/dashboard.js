@@ -133,7 +133,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
                     $multiply: [
                       {
                         $divide: [
-                          '$notPlaced',
+                          { $subtract: ['$totalStudents', '$placedStudents'] },
                           '$totalStudents'
                         ]
                       },

@@ -228,6 +228,15 @@ router.get('/:id', asyncHandler(async (req, res) => {
 // Create job + notify eligible students
 // ==========================================
 
+const pickJobFields = (body = {}) => {
+  const allowed = ['company', 'title', 'description', 'jobType', 'location', 'package', 'eligibility', 'deadline', 'status'];
+  const out = {};
+  for (const key of allowed) {
+    if (body[key] !== undefined) out[key] = body[key];
+  }
+  return out;
+};
+
 router.post(
   '/',
   authorize('admin'),
@@ -236,7 +245,7 @@ router.post(
       return res.status(404).json({ message: 'Company not found' });
     }
 
-    const job = await Job.create(req.body);
+    const job = await Job.create(pickJobFields(req.body));
 
     const populated = await job.populate(
       'company',
@@ -270,19 +279,16 @@ router.put(
       });
     }
 
-    if (
-      existing.resultDeclared &&
-      req.body.status === 'Open'
-    ) {
+    if (existing.resultDeclared) {
       return res.status(400).json({
         message: 'Final results have been declared. This job is locked.'
       });
     }
 
-    const updateData = { ...req.body };
-    delete updateData.resultDeclared;
-    delete updateData.resultDeclaredAt;
-    delete updateData.resultDeclaredBy;
+    const updateData = pickJobFields(req.body);
+    if (updateData.company && !(await Company.exists({ _id: updateData.company }))) {
+      return res.status(404).json({ message: 'Company not found' });
+    }
 
     const job = await Job.findByIdAndUpdate(
       req.params.id,

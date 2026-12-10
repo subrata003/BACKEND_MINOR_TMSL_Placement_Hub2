@@ -34,4 +34,6 @@ const jobSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+jobSchema.index({ status: 1, deadline: 1 });
+
 module.exports = mongoose.model('Job', jobSchema);

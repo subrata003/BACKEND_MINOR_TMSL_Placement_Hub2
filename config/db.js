@@ -1,8 +1,11 @@
 const dns = require("node:dns");
 
-
-// Fix Node.js DNS SRV resolution
-dns.setServers(["8.8.8.8", "8.8.4.4"]);
+// Optional DNS override for environments where Node SRV resolution fails
+if (process.env.MONGO_DNS_SERVERS) {
+    dns.setServers(
+        process.env.MONGO_DNS_SERVERS.split(",").map((s) => s.trim()).filter(Boolean)
+    );
+}
 
 const mongoose = require("mongoose");
 

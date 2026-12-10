@@ -34,4 +34,9 @@ const interviewSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+interviewSchema.index(
+  { application: 1, roundNumber: 1 },
+  { unique: true, partialFilterExpression: { status: 'Scheduled' } }
+);
+
 module.exports = mongoose.model('Interview', interviewSchema);

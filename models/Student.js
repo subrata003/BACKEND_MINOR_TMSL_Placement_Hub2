@@ -12,7 +12,11 @@ const studentSchema = new mongoose.Schema(
       trim: true,
       match: [/^\d{11}$/, 'Roll number must be exactly 11 digits']
     },
-    phone: { type: String, trim: true },
+    phone: {
+      type: String,
+      trim: true,
+      match: [/^[+]?[\d\s()-]{7,20}$/, 'Invalid phone number format']
+    },
     department: { type: String, trim: true },
     degree: { type: String, trim: true },
     passingYear: Number,
