@@ -434,7 +434,7 @@ router.post(
 const startCompanyAlertScheduler = () => {
 
   cron.schedule(
-    '0 9 * * *',  // at minute 0 of hour 9 (9:00 AM) every day Every month and every day of the week 
+    '* * * * *',  // at minute 0 of hour 9 (9:00 AM) every day Every month and every day of the week 
     async () => {
 
       console.log('Company alert cron started');
