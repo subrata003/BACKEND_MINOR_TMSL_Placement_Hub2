@@ -278,7 +278,7 @@ const checkCompanyAlerts = async () => {
       const date = new Date(lastJobDate);
 
       date.setFullYear(currentYear);
-      date.setDate(date.getDate() + 30);
+      date.setDate(date.getDate() + 7); // 7 days grace period
 
       return date;
     }
@@ -318,6 +318,7 @@ const checkCompanyAlerts = async () => {
     targetMonthRange.end.getTime() + 7 * 24 * 60 * 60 * 1000
   );
 
+  // same month last year vs this year
   const sameMonthCount = await compareCompanies({
 
     alertType: 'SAME_MONTH_YEAR_WISE',
@@ -433,7 +434,7 @@ router.post(
 const startCompanyAlertScheduler = () => {
 
   cron.schedule(
-    '0 9 * * *',
+    '0 9 * * *',  // at minute 0 of hour 9 (9:00 AM) every day Every month and every day of the week 
     async () => {
 
       console.log('Company alert cron started');

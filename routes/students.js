@@ -1,18 +1,19 @@
 const router = require('express').Router();
-const fs      = require('fs');
-const path    = require('path');
+const fs = require('fs');
+const fsp = require("fs/promises");
+const path = require('path');
 const Student = require('../models/Student');
-const User    = require('../models/User');
+const User = require('../models/User');
 const Application = require('../models/Application');
-const Interview   = require('../models/Interview');
-const Result      = require('../models/Result');
+const Interview = require('../models/Interview');
+const Result = require('../models/Result');
 const Notification = require('../models/Notification');
-const { protect, authorize } = require('../middleware/auth');
-const upload    = require('../middleware/upload');
+const { protect, authorize, authenticate } = require('../middleware/auth');
+const upload = require('../middleware/upload');
 const asyncHandler = require('../utils/asyncHandler');
 const {
-    uploadOnCloudinary,
-    deleteFromeCloudinary
+  uploadOnCloudinary,
+  deleteFromeCloudinary
 } = require("../service/cloudinary.service");
 const { cloudinary } = require("../config/cloudinary");
 const { isValidPhone, PHONE_ERROR } = require('../utils/phoneValidator');
@@ -76,7 +77,7 @@ async function serveStudentResume(student, req, res) {
 router.use(protect);
 
 const EDITABLE = ['name', 'rollNumber', 'phone', 'department', 'degree', 'passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
-const NUMERIC  = ['passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
+const NUMERIC = ['passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
 
 // ── Student: view own profile ────────────────────────────────────
 router.get('/me', authorize('student'), asyncHandler(async (req, res) => {
@@ -113,98 +114,111 @@ router.put('/me', authorize('student'), asyncHandler(async (req, res) => {
 // upload and update resume both are happend
 
 router.post(
-    "/me/resume",
-    authorize("student"),
-    upload.single("resume"),
-    asyncHandler(async (req, res) => {
+  "/me/resume",
+  authenticate,
+  authorize("student"),
+  upload.single("resume"),
+  asyncHandler(async (req, res) => {
 
-        // Check uploaded file
-        if (!req.file) {
-            return res.status(400).json({
-                success: false,
-                message: "Please attach a PDF file"
-            });
-        }
+    // Check uploaded file
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: "Please attach a PDF file"
+      });
+    }
 
-        //  Find logged-in student's profile
-        const student = await Student.findOne({
-            user: req.user._id
+    let cloudinaryResult;
+
+    try {
+      // 1. Find logged-in student
+      const student = await Student.findOne({
+        user: req.user._id
+      });
+
+      if (!student) {
+        return res.status(404).json({
+          success: false,
+          message: "Student profile not found"
         });
+      }
 
-        if (!student) {
-            if (req.file?.path && fs.existsSync(req.file.path)) {
-                fs.unlinkSync(req.file.path);
-            }
-            return res.status(404).json({
-                success: false,
-                message: "Student profile not found"
-            });
-        }
+      //  Store OLD public ID before updating
+      const oldPublicId = student.resume?.publicId;
 
-        //  Store OLD public ID before updating
-        const oldPublicId = student.resume?.publicId;
+      //  Upload NEW resume to Cloudinary
+      const cloudinaryResult = await uploadOnCloudinary(
+        req.file.path,
+        "raw"
+      );
 
-        //  Upload NEW resume to Cloudinary
-        const cloudinaryResult = await uploadOnCloudinary(
-            req.file.path,
-            "raw"
+      if (!cloudinaryResult) {
+        return res.status(500).json({
+          success: false,
+          message: "Resume upload failed"
+        });
+      }
+
+      console.log("NEW RESUME:", cloudinaryResult.public_id);
+      console.log("OLD RESUME:", oldPublicId);
+
+      //  Update student document
+      student.resume = {
+        url: cloudinaryResult.secure_url,
+        publicId: cloudinaryResult.public_id
+      };
+
+      try {
+        await student.save();
+
+      } catch (error) {
+
+        // Database save failed: delete NEW uploaded resume
+        await deleteFromeCloudinary(
+          cloudinaryResult.public_id,
+          "raw"
         );
 
-        if (!cloudinaryResult) {
-            return res.status(500).json({
-                success: false,
-                message: "Resume upload failed"
-            });
-        }
+        throw error;
+      }
 
-        console.log("NEW RESUME:", cloudinaryResult.public_id);
-        console.log("OLD RESUME:", oldPublicId);
+      res.status(200).json({
+        success: true,
+        message: "Resume uploaded successfully",
+        resume: student.resume,
 
-        //  Update student document
-        student.resume = {
-            url: cloudinaryResult.secure_url,
-            publicId: cloudinaryResult.public_id
-        };
+      });
 
-        try {
-            await student.save();
-
-        } catch (error) {
-
-            // Database save failed: delete NEW uploaded resume
-            await deleteFromeCloudinary(
-                cloudinaryResult.public_id,
-                "raw"
+      //Delete old resume in background
+      if (
+        oldPublicId &&
+        oldPublicId !== cloudinaryResult.public_id
+      ) {
+        setImmediate(async () => {
+          try {
+            await deleteFromeCloudinary(oldPublicId, "raw");
+            console.log("Old resume deleted:", oldPublicId);
+          } catch (error) {
+            console.error(
+              "Old resume cleanup failed:",
+              error
             );
-
-            throw error;
-        }
-
-        //  Delete OLD resume only after successful DB save
-        if (
-            oldPublicId &&
-            oldPublicId !== cloudinaryResult.public_id
-        ) {
-            console.log("DELETING OLD RESUME:", oldPublicId);
-
-            const deleteResult = await deleteFromeCloudinary(
-                oldPublicId,
-                "raw"
-            );
-
-            if (!deleteResult.success) {
-                console.error("Old resume cleanup requires retry");
-            }
-        }
-
-        //  Send response
-        return res.status(200).json({
-            success: true,
-            message: "Resume uploaded successfully",
-            resume: student.resume,
-            profileCompletion: student.profileCompletion
+          }
         });
-    })
+      }
+
+    } finally {
+      // 7. Remove temporary local file
+      if (req.file?.path) {
+        await fsp.unlink(req.file.path).catch(error => {
+          if (error.code !== "ENOENT") {
+            console.error("Temporary file cleanup failed:", error);
+          }
+        });
+      }
+    }
+  }
+  )
 );
 // ── Student: view/download own resume ────────────────────────────
 router.get('/me/resume', authorize('student'), asyncHandler(async (req, res) => {
@@ -217,16 +231,16 @@ router.get('/me/resume', authorize('student'), asyncHandler(async (req, res) => 
 
 router.get('/', authorize('admin'), asyncHandler(async (req, res) => {
   const { search, department, passingYear, minCgpa, placementStatus } = req.query;
-  const page  = Math.max(parseInt(req.query.page)  || 1, 1);
+  const page = Math.max(parseInt(req.query.page) || 1, 1);
   const limit = Math.min(parseInt(req.query.limit) || 20, 100);
   const q = {};
   if (search) {
     const rx = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     q.$or = [{ name: rx }, { rollNumber: rx }];
   }
-  if (department)      q.department = new RegExp(`^${department.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-  if (passingYear)     q.passingYear = Number(passingYear);
-  if (minCgpa)         q.cgpa = { $gte: Number(minCgpa) };
+  if (department) q.department = new RegExp(`^${department.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+  if (passingYear) q.passingYear = Number(passingYear);
+  if (minCgpa) q.cgpa = { $gte: Number(minCgpa) };
   if (placementStatus) q.placementStatus = placementStatus;
 
   const [students, total] = await Promise.all([
@@ -253,7 +267,7 @@ router.delete('/:id', authorize('admin'), asyncHandler(async (req, res) => {
   if (student.resume?.publicId) {
     await deleteFromeCloudinary(student.resume.publicId, 'raw');
   } else if (typeof student.resume === 'string' && student.resume) {
-    fs.unlink(path.join(__dirname, '..', student.resume), () => {});
+    fs.unlink(path.join(__dirname, '..', student.resume), () => { });
   }
   await Promise.all([
     Application.deleteMany({ student: student._id }),

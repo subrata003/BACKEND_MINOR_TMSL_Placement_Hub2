@@ -10,6 +10,9 @@ const connectDB = require('./config/db');
 const { notFound, errorHandler } = require('./middleware/error');
 const { expireJobs } = require('./utils/deadlineGuard');
 const adminCompanyAlert = require('./routes/companyAlert');
+const {
+    startCompanyAlertScheduler
+} = require("./routes/companyAlert");
 
 // Ensure upload dirs exist
 fs.mkdirSync(path.join(__dirname, 'uploads', 'resumes'), { recursive: true });
@@ -46,6 +49,8 @@ const PORT = process.env.PORT || 5000;
 const startServer = async () => {
   try {
     await connectDB();
+
+    startCompanyAlertScheduler();
     // Run initial deadline expiry sweep
     await expireJobs();
     // Sweep every 10 minutes
