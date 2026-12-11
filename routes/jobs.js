@@ -25,7 +25,7 @@ async function notifyEligibleStudents(job) {
     if (!job || job.status !== 'Open') return { notified: 0, emailsSent: 0, emailsFailed: 0 };
 
     const students = await Student.find()
-      .select('user name department degree cgpa percentage backlogs passingYear placementStatus');
+      .select('user name department branch degree cgpa percentage backlogs passingYear placementStatus');
 
     const eligibleStudents = students.filter((student) => checkEligibility(student, job).eligible);
     if (!eligibleStudents.length) {

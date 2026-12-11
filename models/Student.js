@@ -18,6 +18,7 @@ const studentSchema = new mongoose.Schema(
       match: [/^[+]?[\d\s()-]{7,20}$/, 'Invalid phone number format']
     },
     department: { type: String, trim: true },
+    branch: { type: String, trim: true },
     degree: { type: String, trim: true },
     passingYear: Number,
     cgpa: { type: Number, min: 0, max: 10 },
@@ -48,7 +49,7 @@ const studentSchema = new mongoose.Schema(
 studentSchema.index({ department: 1, passingYear: 1, cgpa: -1 });
 
 studentSchema.virtual('profileCompletion').get(function () {
-  const fields = ['rollNumber', 'phone', 'department', 'degree', 'passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'resume'];
+  const fields = ['rollNumber', 'phone', 'department', 'branch', 'degree', 'passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'resume'];
   const filled = fields.filter((f) => {
     if (f === 'resume') return Boolean(this.resume?.url);
     return this[f] !== undefined && this[f] !== null && this[f] !== '';

@@ -80,7 +80,7 @@ async function serveStudentResume(student, req, res) {
 
 router.use(protect);
 
-const EDITABLE = ['name', 'phone', 'department', 'degree', 'passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
+const EDITABLE = ['name', 'phone', 'department', 'branch', 'degree', 'passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
 const NUMERIC = ['passingYear', 'cgpa', 'percentage', 'tenthPercentage', 'twelfthPercentage', 'backlogs'];
 
 // ── Student: view own profile ────────────────────────────────────

@@ -77,8 +77,8 @@ router.get('/', authorize('admin'), asyncHandler(async (req, res) => {
   if (req.query.job)    q.job    = req.query.job;
   if (req.query.status) q.status = req.query.status;
   const apps = await Application.find(q)
-    .populate('student', 'name rollNumber department degree cgpa percentage backlogs resume placementStatus user')
-    .populate({ path: 'job', select: 'title package company resultDeclared', populate: { path: 'company', select: 'name' } })
+    .populate('student', 'name rollNumber department branch degree cgpa percentage backlogs resume placementStatus user')
+    .populate({ path: 'job', select: 'title package deadline company resultDeclared', populate: { path: 'company', select: 'name' } })
     .sort({ createdAt: -1 });
   res.json(apps);
 }));

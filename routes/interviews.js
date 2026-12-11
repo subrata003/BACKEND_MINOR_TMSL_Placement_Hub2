@@ -7,6 +7,7 @@ const { protect, authorize } = require('../middleware/auth');
 const asyncHandler = require('../utils/asyncHandler');
 const notify       = require('../utils/notify');
 const { sendMail, interviewCancellationTemplate } = require('../utils/mailer');
+const { validateInterviewDate } = require('../utils/interviewDateGuard');
 
 router.use(protect);
 
@@ -22,6 +23,16 @@ router.post('/', authorize('admin'), asyncHandler(async (req, res) => {
   if (app.job.resultDeclared) return res.status(400).json({ message: 'Final results declared. No scheduling allowed.' });
   if (!['Shortlisted', 'Interview Scheduled'].includes(app.status)) {
     return res.status(400).json({ message: 'Shortlist the candidate before scheduling an interview' });
+  }
+
+  const dateError = await validateInterviewDate({
+    date,
+    job: app.job,
+    roundNumber: roundNumber || 1,
+    applicationId: app._id,
+  });
+  if (dateError) {
+    return res.status(400).json({ message: dateError });
   }
 
   const effectiveMode = mode || 'Online';

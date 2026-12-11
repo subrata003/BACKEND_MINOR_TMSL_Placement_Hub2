@@ -160,7 +160,33 @@ router.get('/', authorize('admin'), asyncHandler(async (req, res) => {
 router.get('/my', authorize('student'), asyncHandler(async (req, res) => {
   const student = await Student.findOne({ user: req.user._id });
   if (!student) return res.status(404).json({ message: 'Student profile not found' });
-  res.json(await Result.find({ student: student._id }).populate(populateJob).sort({ createdAt: -1 }));
+
+  const [results, rejectedApps] = await Promise.all([
+    Result.find({ student: student._id }).populate(populateJob).sort({ createdAt: -1 }).lean(),
+    Application.find({ student: student._id, status: 'Rejected' })
+      .populate(populateJob)
+      .sort({ updatedAt: -1 })
+      .lean(),
+  ]);
+
+  const resultAppIds = new Set(results.map((r) => String(r.application)));
+  const synthesizedRejections = rejectedApps
+    .filter((app) => !resultAppIds.has(String(app._id)))
+    .map((app) => ({
+      _id: `app-${app._id}`,
+      application: app._id,
+      student: student._id,
+      job: app.job,
+      status: 'Rejected',
+      remarks: app.rejectionReason || 'Not shortlisted / Rejected',
+      createdAt: app.updatedAt || app.createdAt,
+    }));
+
+  const combined = [...results, ...synthesizedRejections].sort(
+    (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+  );
+
+  res.json(combined);
 }));
 
 module.exports = router;

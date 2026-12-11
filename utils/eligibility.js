@@ -12,11 +12,18 @@ exports.checkEligibility = (student, job) => {
   if (e.minPercentage && (student.percentage == null || student.percentage < e.minPercentage)) {
     reasons.push(`Minimum ${e.minPercentage}% required`);
   }
+  if (e.departments?.length && !e.departments.map(norm).includes(norm(student.department))) {
+    reasons.push(`Open to departments: ${e.departments.join(', ')}`);
+  }
   if (e.degrees?.length && !e.degrees.map(norm).includes(norm(student.degree))) {
     reasons.push(`Open to degrees: ${e.degrees.join(', ')}`);
   }
-  if (e.branches?.length && !e.branches.map(norm).includes(norm(student.department))) {
-    reasons.push(`Open to branches: ${e.branches.join(', ')}`);
+  if (e.branches?.length) {
+    const allowedBranches = e.branches.map(norm);
+    const candidate = student.branch ? norm(student.branch) : norm(student.degree);
+    if (!candidate || !allowedBranches.includes(candidate)) {
+      reasons.push(`Open to branches: ${e.branches.join(', ')}`);
+    }
   }
   if (e.maxBacklogs != null && (student.backlogs || 0) > e.maxBacklogs) {
     reasons.push(`Maximum ${e.maxBacklogs} backlog(s) allowed`);
@@ -29,7 +36,7 @@ exports.checkEligibility = (student, job) => {
 
 // Fields a student must fill before applying
 exports.missingProfileFields = (student) => {
-  const required = ['department', 'degree', 'passingYear', 'cgpa', 'percentage'];
+  const required = ['department', 'branch', 'degree', 'passingYear', 'cgpa', 'percentage'];
   const missing = required.filter((f) => student[f] === undefined || student[f] === null || student[f] === '');
   if (!student.resume?.url) missing.push('resume');
   return missing;
