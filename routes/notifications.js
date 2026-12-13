@@ -14,6 +14,14 @@ router.patch('/read-all', asyncHandler(async (req, res) => {
   await Notification.updateMany({ user: req.user._id, read: false }, { read: true });
   res.json({ message: 'All marked as read' });
 }));
+// DELETE /api/notifications
+// Delete all notifications of the logged-in user
+router.delete('/', asyncHandler(async (req, res) => {
+  const result = await Notification.deleteMany({ user: req.user._id });
+  res.json({ message: 'Notifications cleared', deleted: result.deletedCount });
+}));
+
+module.exports = router;
 
 const getAdminAlertNotifications = asyncHandler(async (req, res) => {
   const notifications = await Notification.find({
