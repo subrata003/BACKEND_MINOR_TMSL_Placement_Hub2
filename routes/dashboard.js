@@ -86,7 +86,9 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
     pkg,
     byStatus,
     companyHistory,
-    distinctYears
+    distinctYears,
+    batchApplications,
+    batchResults,
   ] = await Promise.all([
 
     // 1. Department-wise student and placement report
@@ -301,98 +303,117 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       }
     ]),
 
-    // 5. Company history based on student's passing year
-    Application.aggregate([
-      // Step 1: Get the student details
-      {
-        $lookup: {
-          from: 'students',
-          localField: 'student',
-          foreignField: '_id',
-          as: 'student'
-        }
-      },
-      { $unwind: '$student' },
-
-      // Step 2: Include all batches up to selected passing year
-      // Older batches are needed to identify Returned companies.
-      {
-        $match: {
-          'student.passingYear': {
-            $lte: selectedYear
-          }
-        }
-      },
-
-      // Step 3: Get the job details
-      {
-        $lookup: {
-          from: 'jobs',
-          localField: 'job',
-          foreignField: '_id',
-          as: 'job'
-        }
-      },
-      { $unwind: '$job' },
-
-      // Step 4: Get company details
+    // 5. Company tracking according to batch posted jobs (eligibility.passingYear, fallback to createdAt year)
+    Job.aggregate([
       {
         $lookup: {
           from: 'companies',
-          localField: 'job.company',
+          localField: 'company',
           foreignField: '_id',
           as: 'company'
         }
       },
       { $unwind: '$company' },
 
-      // Step 5: Group by company, passing year and student
       {
-        $group: {
-          _id: {
-            companyId: '$company._id',
-            companyName: '$company.name',
-            passingYear: '$student.passingYear',
-            studentId: '$student._id'
-          },
-
-          totalApplications: { $sum: 1 },
-
-          isSelected: {
-            $max: {
-              $cond: [
-                { $eq: ['$status', 'Selected'] },
-                1,
-                0
+        $addFields: {
+          batchYear: {
+            $toInt: {
+              $ifNull: [
+                '$eligibility.passingYear',
+                {
+                  $year: {
+                    date: '$createdAt',
+                    timezone: 'Asia/Kolkata'
+                  }
+                }
               ]
             }
           }
         }
       },
 
-      // Step 6: Group by company and passing year
+      ...(hasYearFilter
+        ? [{ $match: { batchYear: { $lte: selectedYear } } }]
+        : [{ $match: { batchYear: { $exists: true, $ne: null } } }]),
+
       {
         $group: {
           _id: {
-            companyId: '$_id.companyId',
-            companyName: '$_id.companyName',
-            year: '$_id.passingYear'
+            companyId: '$company._id',
+            companyName: '$company.name',
+            year: '$batchYear'
           },
-
-          totalApplications: {
-            $sum: '$totalApplications'
-          },
-
-          selectedStudents: {
-            $sum: '$isSelected'
-          }
+          totalJobs: { $sum: 1 }
         }
       },
 
       { $sort: { '_id.year': 1 } }
     ]),
 
-    Student.distinct('passingYear', { passingYear: { $exists: true, $ne: null } })
+    Student.distinct('passingYear', { passingYear: { $exists: true, $ne: null } }),
+
+    // 6. Batch-wise application counts
+    Application.aggregate([
+      {
+        $lookup: {
+          from: 'students',
+          localField: 'student',
+          foreignField: '_id',
+          as: 'studentDoc'
+        }
+      },
+      { $unwind: '$studentDoc' },
+      { $match: { 'studentDoc.passingYear': { $exists: true, $ne: null } } },
+      {
+        $group: {
+          _id: '$studentDoc.passingYear',
+          applications: { $sum: 1 }
+        }
+      }
+    ]),
+
+    // 7. Batch-wise selected results, packages, and hiring companies
+    Result.aggregate([
+      { $match: { status: 'Selected' } },
+      {
+        $lookup: {
+          from: 'students',
+          localField: 'student',
+          foreignField: '_id',
+          as: 'studentDoc'
+        }
+      },
+      { $unwind: '$studentDoc' },
+      { $match: { 'studentDoc.passingYear': { $exists: true, $ne: null } } },
+      {
+        $lookup: {
+          from: 'jobs',
+          localField: 'job',
+          foreignField: '_id',
+          as: 'jobDoc'
+        }
+      },
+      { $unwind: { path: '$jobDoc', preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: 'companies',
+          localField: 'jobDoc.company',
+          foreignField: '_id',
+          as: 'companyDoc'
+        }
+      },
+      { $unwind: { path: '$companyDoc', preserveNullAndEmptyArrays: true } },
+      {
+        $group: {
+          _id: '$studentDoc.passingYear',
+          selectedOffers: { $sum: 1 },
+          highestPackage: { $max: '$package' },
+          avgPackage: { $avg: '$package' },
+          companies: { $addToSet: '$companyDoc.name' }
+        }
+      }
+    ])
 
   ]);
 
@@ -465,15 +486,13 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       };
     });
 
-  // 8. Company tracking
-  // These years represent actual job posting calendar years.
-  // companyHistory is already filtered by the selected passingYear.
+  // 8. Company tracking according to batch posted jobs (eligibility.passingYear)
   const currentCompanies = companyHistory.filter(
-    item => item._id.year === selectedYear
+    item => Number(item._id.year) === selectedYear
   );
 
   const previousCompanies = companyHistory.filter(
-    item => item._id.year === previousYear
+    item => Number(item._id.year) === previousYear
   );
 
   const currentIds = new Set(
@@ -496,7 +515,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       currentYear: selectedYear,
       previousYearPresent: true,
       currentYearPresent: true,
-      selectedStudents: item.selectedStudents,
+      totalJobs: item.totalJobs || 0,
       status: "Existing"
     }));
 
@@ -512,7 +531,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       currentYear: selectedYear,
       previousYearPresent: true,
       currentYearPresent: false,
-      selectedStudents: item.selectedStudents,
+      totalJobs: item.totalJobs || 0,
       status: "Missing"
     }));
 
@@ -526,7 +545,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
     .filter(item =>
       !companyHistory.some(old =>
         String(old._id.companyId) === String(item._id.companyId) &&
-        old._id.year < previousYear
+        Number(old._id.year) < previousYear
       )
     )
     .map(item => ({
@@ -536,7 +555,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       currentYear: selectedYear,
       previousYearPresent: false,
       currentYearPresent: true,
-      selectedStudents: item.selectedStudents,
+      totalJobs: item.totalJobs || 0,
       status: "New"
     }));
 
@@ -545,7 +564,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
     .filter(item =>
       companyHistory.some(old =>
         String(old._id.companyId) === String(item._id.companyId) &&
-        old._id.year < previousYear
+        Number(old._id.year) < previousYear
       )
     )
     .map(item => ({
@@ -555,7 +574,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       currentYear: selectedYear,
       previousYearPresent: false,
       currentYearPresent: true,
-      selectedStudents: item.selectedStudents,
+      totalJobs: item.totalJobs || 0,
       status: "Returned"
     }));
 
@@ -581,7 +600,52 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
     unplacedPercentage: item.unplacedPercentage
   }));
 
-  // 10. Final API response
+  // 10. Batch-wise tracking summary (every batch year)
+  const appCountByBatch = new Map(
+    (batchApplications || []).map((b) => [Number(b._id), b.applications || 0])
+  );
+  const resultByBatch = new Map(
+    (batchResults || []).map((b) => [Number(b._id), b])
+  );
+  const batchMap = new Map();
+
+  departmentReport.forEach((d) => {
+    const y = Number(d.year);
+    if (!Number.isFinite(y)) return;
+    const entry = batchMap.get(y) || {
+      year: y,
+      departmentsCount: 0,
+      totalStudents: 0,
+      placedStudents: 0,
+      notPlaced: 0,
+    };
+    entry.departmentsCount += 1;
+    entry.totalStudents += d.totalStudents || 0;
+    entry.placedStudents += d.placedStudents || 0;
+    entry.notPlaced += d.notPlaced || 0;
+    batchMap.set(y, entry);
+  });
+
+  const batchReport = Array.from(batchMap.values())
+    .map((b) => {
+      const resInfo = resultByBatch.get(b.year) || {};
+      const companies = (resInfo.companies || []).filter(Boolean);
+      return {
+        ...b,
+        placementPercentage: b.totalStudents
+          ? Number(((b.placedStudents / b.totalStudents) * 100).toFixed(2))
+          : 0,
+        applications: appCountByBatch.get(b.year) || 0,
+        selectedOffers: resInfo.selectedOffers || 0,
+        highestPackage: resInfo.highestPackage || 0,
+        avgPackage: resInfo.avgPackage ? Number(resInfo.avgPackage.toFixed(2)) : 0,
+        companiesHiredCount: companies.length,
+        companiesHired: companies,
+      };
+    })
+    .sort((a, b) => b.year - a.year);
+
+  // 11. Final API response
   res.json({
     success: true,
 
@@ -603,6 +667,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
     byStatus,
 
     departmentReport,
+    batchReport,
     yearComparison,
 
     companyTracking
