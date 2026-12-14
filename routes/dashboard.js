@@ -50,10 +50,14 @@ router.get('/admin', authorize('admin'), asyncHandler(async (req, res) => {
 // ── Admin reports ─────────────────────────────────────────────────
 
 
+
 router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
 
-  const currentYear = Number(req.query.year) || new Date().getFullYear();
-  const previousYear = currentYear - 1;
+  const selectedYear =
+    Number(req.query.passingYear) || new Date().getFullYear();
+
+  const currentYear = selectedYear;
+  const previousYear = selectedYear - 1;
 
   // Run all database queries simultaneously
   const [
@@ -99,9 +103,11 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
           year: '$_id.year',
           totalStudents: 1,
           placedStudents: 1,
+
           notPlaced: {
             $subtract: ['$totalStudents', '$placedStudents']
           },
+
           placementPercentage: {
             $cond: [
               { $gt: ['$totalStudents', 0] },
@@ -124,6 +130,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
               0
             ]
           },
+
           unplacedPercentage: {
             $cond: [
               { $gt: ['$totalStudents', 0] },
@@ -146,17 +153,35 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
               0
             ]
           }
-
-
         }
       },
       { $sort: { year: 1, department: 1 } }
     ]),
 
     // 2. Company-wise selected students
-    Result.aggregate([
-      { $match: { status: 'Selected' } },
 
+    Result.aggregate([
+      {
+        $match: {
+          status: 'Selected'
+        }
+      },
+      {
+        $lookup: {
+          from: 'students',
+          localField: 'student',
+          foreignField: '_id',
+          as: 'student'
+        }
+      },
+      { $unwind: '$student' },
+
+      // Previous passing-year batch
+      {
+        $match: {
+          'student.passingYear': previousYear
+        }
+      },
       {
         $lookup: {
           from: 'jobs',
@@ -166,7 +191,6 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
         }
       },
       { $unwind: '$job' },
-
       {
         $lookup: {
           from: 'companies',
@@ -176,7 +200,6 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
         }
       },
       { $unwind: '$company' },
-
       {
         $group: {
           _id: '$company.name',
@@ -185,11 +208,12 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
           avgPackage: { $avg: '$package' }
         }
       },
-
       { $sort: { selected: -1 } }
     ]),
 
-    // 3. Package statistics
+
+
+    // 3. Package statistics according to selected passing year
     Result.aggregate([
       {
         $match: {
@@ -197,6 +221,26 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
           package: { $ne: null }
         }
       },
+
+      // Get student details
+      {
+        $lookup: {
+          from: 'students',
+          localField: 'student',
+          foreignField: '_id',
+          as: 'student'
+        }
+      },
+      { $unwind: '$student' },
+
+      // Filter selected batch
+      {
+        $match: {
+          'student.passingYear': selectedYear
+        }
+      },
+
+      // Calculate package statistics
       {
         $group: {
           _id: null,
@@ -206,6 +250,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
         }
       }
     ]),
+
 
     // 4. Application status report
     Application.aggregate([
@@ -217,41 +262,99 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       }
     ]),
 
-    // 5. Company job posting history year-wise
-    Job.aggregate([
+
+    // 5. Company history based on student's passing year
+
+    Application.aggregate([
+      // Step 1: Get the student details
       {
-        $match: {
-          createdAt: { $exists: true, $ne: null }
+        $lookup: {
+          from: 'students',
+          localField: 'student',
+          foreignField: '_id',
+          as: 'student'
         }
       },
+      { $unwind: '$student' },
+
+      // Step 2: Include all batches up to selected passing year
+      // Older batches are needed to identify Returned companies.
+      {
+        $match: {
+          'student.passingYear': {
+            $lte: selectedYear
+          }
+        }
+      },
+
+      // Step 3: Get the job details
+      {
+        $lookup: {
+          from: 'jobs',
+          localField: 'job',
+          foreignField: '_id',
+          as: 'job'
+        }
+      },
+      { $unwind: '$job' },
+
+      // Step 4: Get company details
       {
         $lookup: {
           from: 'companies',
-          localField: 'company',
+          localField: 'job.company',
           foreignField: '_id',
           as: 'company'
         }
       },
       { $unwind: '$company' },
 
+      // Step 5: Group by company, passing year and student
       {
         $group: {
           _id: {
             companyId: '$company._id',
             companyName: '$company.name',
-            year: {
-              $year: {
-                date: '$createdAt',
-                timezone: 'Asia/Kolkata'
-              }
-            }
+            passingYear: '$student.passingYear',
+            studentId: '$student._id'
           },
-          totalJobs: { $sum: 1 }
+
+          totalApplications: { $sum: 1 },
+
+          isSelected: {
+            $max: {
+              $cond: [
+                { $eq: ['$status', 'Selected'] },
+                1,
+                0
+              ]
+            }
+          }
+        }
+      },
+
+      // Step 6: Group by company and passing year
+      {
+        $group: {
+          _id: {
+            companyId: '$_id.companyId',
+            companyName: '$_id.companyName',
+            year: '$_id.passingYear'
+          },
+
+          totalApplications: {
+            $sum: '$totalApplications'
+          },
+
+          selectedStudents: {
+            $sum: '$isSelected'
+          }
         }
       },
 
       { $sort: { '_id.year': 1 } }
     ])
+
 
   ]);
 
@@ -328,13 +431,17 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
 
   // 8. Company tracking
 
+  // These years represent actual job posting calendar years.
+  // companyHistory is already filtered by the selected passingYear.
+
   const currentCompanies = companyHistory.filter(
-    item => item._id.year === currentYear
+    item => item._id.year === selectedYear
   );
 
   const previousCompanies = companyHistory.filter(
     item => item._id.year === previousYear
   );
+
 
   const currentIds = new Set(
     currentCompanies.map(item => String(item._id.companyId))
@@ -344,7 +451,24 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
     previousCompanies.map(item => String(item._id.companyId))
   );
 
-  // Companies present in previous year but absent this year
+  // Existing companies
+  const existingCompanies = currentCompanies
+    .filter(item =>
+      previousIds.has(String(item._id.companyId))
+    )
+    .map(item => ({
+      companyId: item._id.companyId,
+      companyName: item._id.companyName,
+      previousYear,
+      currentYear: selectedYear,
+      previousYearPresent: true,
+      currentYearPresent: true,
+      selectedStudents: item.selectedStudents,
+      status: "Existing"
+    }));
+
+
+  // Missing companies
   const missingCompanies = previousCompanies
     .filter(item =>
       !currentIds.has(String(item._id.companyId))
@@ -353,40 +477,65 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       companyId: item._id.companyId,
       companyName: item._id.companyName,
       previousYear,
-      currentYear,
-      previousJobs: item.totalJobs,
-      status: 'Missing'
+      currentYear: selectedYear,
+      previousYearPresent: true,
+      currentYearPresent: false,
+      selectedStudents: item.selectedStudents,
+      status: "Missing"
     }));
 
-  // Companies appearing this year but not last year
+
+  // New or returning companies
   const newOrReturning = currentCompanies.filter(
     item => !previousIds.has(String(item._id.companyId))
   );
 
-  // Identify genuinely new companies vs returning companies
-  const newCompanies = newOrReturning.filter(item =>
-    !companyHistory.some(old =>
-      String(old._id.companyId) === String(item._id.companyId) &&
-      old._id.year < previousYear
+  // New companies
+  const newCompanies = newOrReturning
+    .filter(item =>
+      !companyHistory.some(old =>
+        String(old._id.companyId) === String(item._id.companyId) &&
+        old._id.year < previousYear
+      )
     )
-  ).map(item => ({
-    companyId: item._id.companyId,
-    companyName: item._id.companyName,
-    year: currentYear,
-    status: 'New'
-  }));
+    .map(item => ({
+      companyId: item._id.companyId,
+      companyName: item._id.companyName,
+      previousYear,
+      currentYear: selectedYear,
+      previousYearPresent: false,
+      currentYearPresent: true,
+      selectedStudents: item.selectedStudents,
+      status: "New"
+    }));
 
-  const returnedCompanies = newOrReturning.filter(item =>
-    companyHistory.some(old =>
-      String(old._id.companyId) === String(item._id.companyId) &&
-      old._id.year < previousYear
+  // Returned companies
+  const returnedCompanies = newOrReturning
+    .filter(item =>
+      companyHistory.some(old =>
+        String(old._id.companyId) === String(item._id.companyId) &&
+        old._id.year < previousYear
+      )
     )
-  ).map(item => ({
-    companyId: item._id.companyId,
-    companyName: item._id.companyName,
-    year: currentYear,
-    status: 'Returned'
-  }));
+    .map(item => ({
+      companyId: item._id.companyId,
+      companyName: item._id.companyName,
+      previousYear,
+      currentYear: selectedYear,
+      previousYearPresent: false,
+      currentYearPresent: true,
+      selectedStudents: item.selectedStudents,
+      status: "Returned"
+    }));
+
+  const companyTracking = {
+    previousYear,
+    currentYear: selectedYear,
+    existingCompanies,
+    missingCompanies,
+    newCompanies,
+    returnedCompanies
+  };
 
   // 9. Preserve existing byDepartment report format
   const byDepartment = departmentReport.map(item => ({
@@ -403,35 +552,31 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
 
   // 10. Final API response
 
- res.json({
-  success: true,
+  res.json({
+    success: true,
 
-  currentYear,
-  previousYear,
+    currentYear,
+    previousYear,
 
-  byDepartment,
-  byCompany,
+    byDepartment,
+    byCompany,
 
-  packageStats: pkg[0] || {
-    highest: 0,
-    average: 0,
-    lowest: 0
-  },
+    packageStats: pkg[0] || {
+      highest: 0,
+      average: 0,
+      lowest: 0
+    },
 
-  byStatus,
+    byStatus,
 
-  departmentReport,
-  yearComparison,
+    departmentReport,
+    yearComparison,
 
-  companyTracking: {
-    missingCompanies,
-    newCompanies,
-    returnedCompanies,
-    companyHistory
-  }
-});
+    companyTracking
+  });
 
 }));
+
 
 
 
