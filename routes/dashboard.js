@@ -14,6 +14,7 @@ router.use(protect);
 // ── Admin dashboard ──────────────────────────────────────────────
 router.get('/admin', authorize('admin'), asyncHandler(async (req, res) => {
   const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const [
     students, companies, jobs,
     activeJobs, expiredJobs, closedJobs,
@@ -26,23 +27,23 @@ router.get('/admin', authorize('admin'), asyncHandler(async (req, res) => {
     Company.countDocuments(),
     Job.countDocuments(),
     Job.countDocuments({ status: 'Open', deadline: { $gte: now } }),
-    Job.countDocuments({ status: 'Expired' }),
+    Job.countDocuments({ $or: [{ status: 'Expired' }, { status: 'Open', deadline: { $lt: now } }] }),
     Job.countDocuments({ status: 'Closed' }),
     Application.countDocuments(),
     Student.countDocuments({ placementStatus: 'Placed' }),
-    Interview.countDocuments({ date: { $gte: now }, status: 'Scheduled' }),
+    Interview.countDocuments({ date: { $gte: todayStart }, status: 'Scheduled' }),
     Application.countDocuments({ status: 'Selected' }),
     Application.countDocuments({ status: 'Rejected' }),
     Job.countDocuments({ resultDeclared: true }),
-    Application.countDocuments({ currentRound: 1, status: { $ne: 'Rejected' } }),
-    Application.countDocuments({ currentRound: { $gte: 2 }, status: { $ne: 'Rejected' } }),
+    Application.countDocuments({ currentRound: 1, status: { $nin: ['Rejected', 'Withdrawn'] } }),
+    Application.countDocuments({ currentRound: { $gte: 2 }, status: { $nin: ['Rejected', 'Withdrawn'] } }),
     Application.find()
       .sort({ createdAt: -1 })
       .limit(5)
       .populate('student', 'name rollNumber department')
       .populate({ path: 'job', select: 'title company', populate: { path: 'company', select: 'name' } })
       .lean(),
-    Interview.find({ date: { $gte: now }, status: 'Scheduled' })
+    Interview.find({ date: { $gte: todayStart }, status: 'Scheduled' })
       .sort({ date: 1 })
       .limit(5)
       .populate('student', 'name rollNumber')
