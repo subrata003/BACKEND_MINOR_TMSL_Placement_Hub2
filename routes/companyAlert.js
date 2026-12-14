@@ -439,6 +439,7 @@ const startCompanyAlertScheduler = () => {
 
       console.log('Company alert cron started');
 
+      
       try {
 
         const result = await checkCompanyAlerts();
