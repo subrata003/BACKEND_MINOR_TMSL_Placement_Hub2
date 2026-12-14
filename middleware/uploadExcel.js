@@ -19,8 +19,10 @@ module.exports = multer({
   storage,
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
   fileFilter: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (['.xlsx', '.xls', '.csv'].includes(ext) || allowedMimes.includes(file.mimetype)) return cb(null, true);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (['.xlsx', '.xls', '.csv'].includes(ext) && allowedMimes.includes(file.mimetype)) {
+      return cb(null, true);
+    }
     const err = new Error('Only Excel (.xlsx, .xls) or CSV files are allowed');
     err.status = 400;
     cb(err);

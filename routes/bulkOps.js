@@ -23,6 +23,7 @@ const Student     = require('../models/Student');
 const Job         = require('../models/Job');
 const Interview   = require('../models/Interview');
 const Result      = require('../models/Result');
+const { validateInterviewDate, toDayKey } = require('../utils/interviewDateGuard');
 const User        = require('../models/User');
 
 const { protect, authorize } = require('../middleware/auth');
@@ -124,10 +125,21 @@ router.get('/stats/:jobId', asyncHandler(async (req, res) => {
   const job = await Job.findById(req.params.jobId).populate('company', 'name');
   if (!job) return res.status(404).json({ message: 'Job not found' });
 
-  const allApps = await Application.find({ job: req.params.jobId });
+  const [allApps, scheduledInterviews] = await Promise.all([
+    Application.find({ job: req.params.jobId }),
+    Interview.find({ job: req.params.jobId, status: 'Scheduled' }).select('roundNumber date').lean(),
+  ]);
 
   const roundCounts = {};
   allApps.forEach((a) => { roundCounts[a.currentRound] = (roundCounts[a.currentRound] || 0) + 1; });
+
+  const roundDates = {};
+  scheduledInterviews.forEach((iv) => {
+    const day = toDayKey(iv.date);
+    if (day && (!roundDates[iv.roundNumber] || day > roundDates[iv.roundNumber])) {
+      roundDates[iv.roundNumber] = day;
+    }
+  });
 
   const maxRound         = allApps.reduce((m, a) => Math.max(m, a.currentRound), 0);
   const assignedToRound1 = allApps.filter((a) => a.currentRound >= 1).length;
@@ -137,6 +149,7 @@ router.get('/stats/:jobId', asyncHandler(async (req, res) => {
   res.json({
     job: {
       _id: job._id, title: job.title, company: job.company,
+      deadline: job.deadline,
       resultDeclared: job.resultDeclared, resultDeclaredAt: job.resultDeclaredAt,
     },
     totalApplicants: allApps.length,
@@ -145,6 +158,7 @@ router.get('/stats/:jobId', asyncHandler(async (req, res) => {
     totalSelected,
     totalRejected,
     roundCounts,
+    roundDates,
   });
 }));
 
@@ -160,6 +174,16 @@ router.post('/assign-round1', asyncHandler(async (req, res) => {
   if (!job)               return res.status(404).json({ message: 'Job not found' });
   if (job.resultDeclared) return res.status(400).json({ message: 'Results declared. Job is locked.' });
 
+  const dateError = await validateInterviewDate({
+    date,
+    job,
+    roundNumber,
+    applicationIds,
+  });
+  if (dateError) {
+    return res.status(400).json({ message: dateError });
+  }
+
   if (interviewDetails) {
     if (!interviewDetails.roundName || !interviewDetails.date || !interviewDetails.time || !interviewDetails.mode) {
       return res.status(400).json({ message: 'Round title, date, start time and mode are required.' });
@@ -169,6 +193,14 @@ router.post('/assign-round1', asyncHandler(async (req, res) => {
     }
     if (interviewDetails.mode === 'Offline' && !interviewDetails.venue?.trim()) {
       return res.status(400).json({ message: 'Interview venue is required for Offline mode.' });
+    }
+    const dateError = await validateInterviewDate({
+      date: interviewDetails.date,
+      job,
+      roundNumber: 1,
+    });
+    if (dateError) {
+      return res.status(400).json({ message: dateError });
     }
   }
 
@@ -404,6 +436,10 @@ router.post('/confirm-shortlist', asyncHandler(async (req, res) => {
         },
       }));
       await Application.bulkWrite(rejectOps, { ordered: false });
+      await Interview.updateMany(
+        { application: { $in: toReject.map((a) => a._id) }, status: 'Scheduled' },
+        { $set: { status: 'Cancelled', cancelledAt: new Date(), cancellationReason: `Not shortlisted after Round ${round}` } }
+      );
       rejectedCount = toReject.length;
 
       const portalUrl = process.env.CLIENT_URL || 'http://localhost:5173';
@@ -473,8 +509,21 @@ router.post('/schedule-interviews', asyncHandler(async (req, res) => {
   if (!job)               return res.status(404).json({ message: 'Job not found' });
   if (job.resultDeclared) return res.status(400).json({ message: 'Results declared. Job is locked.' });
 
-  const apps = await Application.find({ _id: { $in: applicationIds }, job: jobId })
-    .populate({ path: 'student', select: 'user name rollNumber' });
+  const dateError = await validateInterviewDate({
+    date,
+    job,
+    roundNumber,
+    applicationIds,
+  });
+  if (dateError) {
+    return res.status(400).json({ message: dateError });
+  }
+
+  const apps = await Application.find({
+    _id: { $in: applicationIds },
+    job: jobId,
+    status: { $nin: TERMINAL },
+  }).populate({ path: 'student', select: 'user name rollNumber' });
 
   if (!apps.length) return res.status(400).json({ message: 'No matching applications found' });
 
@@ -613,7 +662,7 @@ router.post('/confirm-company-select', asyncHandler(async (req, res) => {
 
   const rawPkg = req.body.package;
   const pkg = rawPkg !== undefined && rawPkg !== '' ? Number(rawPkg) : job.package;
-  if (rawPkg !== undefined && rawPkg !== '' && Number.isNaN(pkg)) {
+  if (rawPkg !== undefined && rawPkg !== '' && (Number.isNaN(pkg) || pkg < 0)) {
     return res.status(400).json({ message: 'Invalid package value' });
   }
   const now = new Date();
@@ -633,7 +682,13 @@ router.post('/confirm-company-select', asyncHandler(async (req, res) => {
     await Student.bulkWrite(selectedApps.map((app) => ({
       updateOne: {
         filter: { _id: app.student._id },
-        update: { $set: { placementStatus: 'Placed', placedCompany: job.company.name, ...(pkg ? { placedPackage: pkg } : {}) } },
+        update: {
+          $set: {
+            placementStatus: 'Placed',
+            placedCompany: job.company.name,
+            ...(pkg !== undefined && pkg !== null ? { placedPackage: pkg } : {}),
+          },
+        },
       },
     })), { ordered: false, ...opts });
 
@@ -673,6 +728,7 @@ router.post('/confirm-company-select', asyncHandler(async (req, res) => {
               status: 'Rejected', remarks: 'Not selected in final placement results',
               declaredBy: req.user._id,
             },
+            $unset: { package: 1 },
           },
           upsert: true,
         },
@@ -849,6 +905,9 @@ router.post('/reopen-results', asyncHandler(async (req, res) => {
 // ─────────────────────────────────────────────────────────────────
 router.get('/template/:type', asyncHandler(async (req, res) => {
   const { type } = req.params;
+  if (!['shortlist', 'selection'].includes(type)) {
+    return res.status(400).json({ message: 'Invalid template type. Must be "shortlist" or "selection".' });
+  }
   const label = type === 'selection' ? 'Company_Final_Selection' : 'Round_Shortlist';
   const wb    = XLSX.utils.book_new();
   const ws    = XLSX.utils.aoa_to_sheet([

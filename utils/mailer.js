@@ -90,7 +90,7 @@ const btn = (text, url) => `
 exports.template = (title, message) =>
   layout(`
     <h2 style="margin:0 0 12px">${esc(title)}</h2>
-    <div style="line-height:1.6">${message}</div>
+    <div style="line-height:1.6">${esc(message).replace(/\n/g, '<br>')}</div>
     ${btn('Open Portal', process.env.CLIENT_URL)}
   `);
 

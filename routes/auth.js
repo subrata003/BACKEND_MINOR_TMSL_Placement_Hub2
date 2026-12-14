@@ -7,9 +7,13 @@ const Student = require('../models/Student');
 const OtpVerification = require('../models/OtpVerification');
 const PasswordReset = require('../models/PasswordReset');
 const { protect } = require('../middleware/auth');
+const createRateLimiter = require('../middleware/rateLimit');
 const asyncHandler = require('../utils/asyncHandler');
 const { sendMail, template, esc } = require('../utils/mailer');
 const emailTemplate = require('../utils/emailTemplate');
+
+const authLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 30 });
+const otpLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 15 });
 
 const getResetSecret = () => {
   const secret = process.env.RESET_OTP_SECRET || process.env.JWT_SECRET;
@@ -26,11 +30,17 @@ const payload = (user) => ({ id: user._id, email: user.email, role: user.role })
 // Student registration (admins are created via `npm run seed`)
 
 
-router.post('/register', asyncHandler(async (req, res) => {
+router.post('/register', authLimiter, asyncHandler(async (req, res) => {
   const { name, email, password, rollNumber, passingYear } = req.body;
 
-  // 1. Validate required fields
-  if (!name || !email || !password || !rollNumber || !passingYear) {
+  // 1. Validate required fields & types
+  if (
+    typeof name !== 'string' || !name.trim() ||
+    typeof email !== 'string' || !email.trim() ||
+    typeof password !== 'string' ||
+    typeof rollNumber !== 'string' || !rollNumber.trim() ||
+    passingYear === undefined || passingYear === null || passingYear === ''
+  ) {
     return res.status(400).json({
       message: 'All fields are required'
     });
@@ -51,29 +61,29 @@ router.post('/register', asyncHandler(async (req, res) => {
     });
   }
 
-  if (!/^\d{4}$/.test(String(passingYear))) {
+  if (!/^\d{4}$/.test(String(passingYear).trim())) {
     return res.status(400).json({
       message: 'Valid passing year is required'
     });
   }
 
   // 2. Check existing email
-  const existingUser = await User.findOne({
-    email: normalizedEmail
-  });
+  const existingUser = await User.findOne({ email: normalizedEmail });
 
-  if (existingUser) {
+  if (existingUser && existingUser.isVerified) {
     return res.status(409).json({
       message: 'Email already registered'
     });
   }
 
-  // 3. Check existing roll number
-  const existingStudent = await Student.findOne({
-    rollNumber: normalizedRollNumber
+  // 3. Check existing roll number in both Student and User collections
+  const existingStudent = await Student.findOne({ rollNumber: normalizedRollNumber });
+  const existingRollUser = await User.findOne({
+    rollNumber: normalizedRollNumber,
+    ...(existingUser ? { _id: { $ne: existingUser._id } } : {}),
   });
 
-  if (existingStudent) {
+  if (existingStudent || existingRollUser) {
     return res.status(409).json({
       message: 'Roll number already registered'
     });
@@ -83,19 +93,28 @@ router.post('/register', asyncHandler(async (req, res) => {
   const otp = crypto.randomInt(100000, 1000000).toString();
   const otpHash = await bcrypt.hash(otp, 10);
 
-  let user;
+  let user = existingUser;
+  const createdNewUser = !existingUser;
 
   try {
-    // 5. Create only an unverified User
-    user = await User.create({
-      name: name.trim(),
-      email: normalizedEmail,
-      password,
-      rollNumber: normalizedRollNumber,
-      passingYear: Number(passingYear),
-      role: 'student',
-      isVerified: false
-    });
+    // 5. Create or update unverified User
+    if (existingUser) {
+      existingUser.name = name.trim();
+      existingUser.password = password;
+      existingUser.rollNumber = normalizedRollNumber;
+      existingUser.passingYear = Number(passingYear);
+      await existingUser.save();
+    } else {
+      user = await User.create({
+        name: name.trim(),
+        email: normalizedEmail,
+        password,
+        rollNumber: normalizedRollNumber,
+        passingYear: Number(passingYear),
+        role: 'student',
+        isVerified: false
+      });
+    }
 
     // 6. Save OTP
     await OtpVerification.findOneAndUpdate(
@@ -133,7 +152,7 @@ router.post('/register', asyncHandler(async (req, res) => {
       email: normalizedEmail
     });
 
-    if (user) {
+    if (createdNewUser && user) {
       await User.findByIdAndDelete(user._id);
     }
 
@@ -150,9 +169,11 @@ router.post('/register', asyncHandler(async (req, res) => {
 
 
 
-router.post('/login', asyncHandler(async (req, res) => {
+router.post('/login', authLimiter, asyncHandler(async (req, res) => {
   const { email, password } = req.body;
-  if (!email || !password) return res.status(400).json({ message: 'Email and password are required' });
+  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+    return res.status(400).json({ message: 'Email and password are required' });
+  }
   const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+password');
   if (!user || !(await user.matchPassword(password))) {
     return res.status(401).json({ message: 'Invalid email or password' });
@@ -167,10 +188,10 @@ router.post('/login', asyncHandler(async (req, res) => {
 
 
 
-router.post('/verify-otp', asyncHandler(async (req, res) => {
+router.post('/verify-otp', otpLimiter, asyncHandler(async (req, res) => {
   const { email, otp } = req.body;
 
-  if (!email || !otp) {
+  if (typeof email !== 'string' || !email.trim() || (typeof otp !== 'string' && typeof otp !== 'number')) {
     return res.status(400).json({
       message: 'Email and OTP are required'
     });
@@ -212,13 +233,15 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
 
   // Verify hashed OTP
   const isValid = await bcrypt.compare(
-    String(otp),
+    String(otp).trim(),
     otpRecord.otpHash
   );
 
   if (!isValid) {
-    otpRecord.attempts++;
-    await otpRecord.save();
+    await OtpVerification.updateOne(
+      { _id: otpRecord._id },
+      { $inc: { attempts: 1 } }
+    );
 
     return res.status(401).json({
       message: 'Invalid OTP'
@@ -226,50 +249,64 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
   }
 
   // Find registered user
-  const user = await User.findOne({
+  const existingUser = await User.findOne({
     email: normalizedEmail
   });
 
-  if (!user) {
+  if (!existingUser) {
     return res.status(404).json({
       message: 'User not found'
     });
   }
 
-  if (user.isVerified) {
+  if (existingUser.isVerified) {
     return res.status(400).json({
       message: 'Email is already verified'
     });
   }
 
   // Validate temporary registration details
-  if (!user.name || !user.rollNumber || !user.passingYear) {
+  if (!existingUser.name || !existingUser.rollNumber || !existingUser.passingYear) {
     return res.status(400).json({
       message: 'Registration details are incomplete. Please register again.'
     });
   }
 
-  // Create Student profile only after successful OTP verification
-  const existingStudent = await Student.findOne({
-    rollNumber: user.rollNumber
-  });
+  // Atomically claim verification so concurrent requests cannot both proceed
+  const user = await User.findOneAndUpdate(
+    { _id: existingUser._id, isVerified: false },
+    { $set: { isVerified: true } },
+    { new: true }
+  );
 
-  if (existingStudent) {
-    return res.status(409).json({
-      message: 'This roll number is already registered'
+  if (!user) {
+    return res.status(400).json({
+      message: 'Email is already verified'
     });
   }
 
-  await Student.create({
-    user: user._id,
-    name: user.name,
-    rollNumber: user.rollNumber,
-    passingYear: user.passingYear
-  });
+  try {
+    const existingStudent = await Student.findOne({
+      rollNumber: user.rollNumber
+    });
 
-  // Mark user as verified
-  user.isVerified = true;
-  await user.save();
+    if (existingStudent) {
+      await User.updateOne({ _id: user._id }, { $set: { isVerified: false } });
+      return res.status(409).json({
+        message: 'This roll number is already registered'
+      });
+    }
+
+    await Student.create({
+      user: user._id,
+      name: user.name,
+      rollNumber: user.rollNumber,
+      passingYear: user.passingYear
+    });
+  } catch (err) {
+    await User.updateOne({ _id: user._id }, { $set: { isVerified: false } });
+    throw err;
+  }
 
   // Delete OTP after successful verification
   await OtpVerification.deleteOne({
@@ -287,10 +324,10 @@ router.post('/verify-otp', asyncHandler(async (req, res) => {
 
 
 
-router.post('/resend-otp', asyncHandler(async (req, res) => {
+router.post('/resend-otp', otpLimiter, asyncHandler(async (req, res) => {
   const { email } = req.body;
 
-  if (!email) {
+  if (typeof email !== 'string' || !email.trim()) {
     return res.status(400).json({
       message: 'Email is required'
     });
@@ -334,7 +371,7 @@ router.post('/resend-otp', asyncHandler(async (req, res) => {
   );
 
   // Send new OTP
-  await sendMail({
+  const emailRes = await sendMail({
     to: normalizedEmail,
     subject: 'Campus Placement Portal - New OTP',
 
@@ -348,6 +385,12 @@ router.post('/resend-otp', asyncHandler(async (req, res) => {
     )
   });
 
+  if (process.env.EMAIL_ENABLED === 'true' && !emailRes?.success) {
+    return res.status(502).json({
+      message: emailRes?.error || 'Failed to send verification email. Please try again.'
+    });
+  }
+
   res.status(200).json({
     success: true,
     message: 'A new OTP has been sent to your email.'
@@ -359,11 +402,11 @@ router.get('/me', protect, (req, res) => res.json({ user: payload(req.user) }));
 
 // forget password part
 
-router.post("/forgot-password", asyncHandler(async (req, res) => {
-  if (!req.body.email) {
+router.post("/forgot-password", otpLimiter, asyncHandler(async (req, res) => {
+  if (typeof req.body.email !== "string" || !req.body.email.trim()) {
     return res.status(400).json({ message: "Email is required" });
   }
-  const email = String(req.body.email).trim().toLowerCase();
+  const email = req.body.email.trim().toLowerCase();
 
   const user = await User.findOne({ email });
 
@@ -385,14 +428,12 @@ router.post("/forgot-password", asyncHandler(async (req, res) => {
     {
       otpHash,
       otpExpires: Date.now() + 5 * 60 * 1000,
-      otpAttempts: 0,
-      resetTokenHash: null,
-      resetTokenExpires: null
+      otpAttempts: 0
     },
     { upsert: true, new: true, runValidators: true }
   );
 
-  await sendMail({
+  const emailRes = await sendMail({
     to: user.email,
     subject: "Placement Hub - Password Reset OTP",
 
@@ -413,6 +454,12 @@ router.post("/forgot-password", asyncHandler(async (req, res) => {
     )
   });
 
+  if (process.env.EMAIL_ENABLED === 'true' && !emailRes?.success) {
+    return res.status(502).json({
+      message: emailRes?.error || 'Failed to send password reset email. Please try again.'
+    });
+  }
+
   res.json({
     message: "If the account exists, an OTP will be sent."
   });
@@ -420,11 +467,16 @@ router.post("/forgot-password", asyncHandler(async (req, res) => {
 
 // reset-password 
 
-router.post("/reset-password", asyncHandler(async (req, res) => {
+router.post("/reset-password", otpLimiter, asyncHandler(async (req, res) => {
 
   const { email, otp, newPassword, confirmPassword } = req.body;
 
-  if (!email || !otp || !newPassword || !confirmPassword) {
+  if (
+    typeof email !== "string" || !email.trim() ||
+    (typeof otp !== "string" && typeof otp !== "number") ||
+    typeof newPassword !== "string" ||
+    typeof confirmPassword !== "string"
+  ) {
     return res.status(400).json({
       message: "All fields are required"
     });
@@ -492,8 +544,10 @@ router.post("/reset-password", asyncHandler(async (req, res) => {
     crypto.timingSafeEqual(enteredBuf, storedBuf);
 
   if (!valid) {
-    reset.otpAttempts += 1;
-    await reset.save();
+    await PasswordReset.updateOne(
+      { _id: reset._id },
+      { $inc: { otpAttempts: 1 } }
+    );
 
     return res.status(400).json({
       message: "Incorrect OTP"

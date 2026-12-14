@@ -12,6 +12,7 @@ const jobSchema = new mongoose.Schema(
       minCgpa: { type: Number, default: 0 },
       minPercentage: { type: Number, default: 0 },
       maxBacklogs: { type: Number, default: 0 },
+      departments: [String],
       degrees: [String],
       branches: [String],
       passingYear: Number,
@@ -33,5 +34,7 @@ const jobSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+jobSchema.index({ status: 1, deadline: 1 });
 
 module.exports = mongoose.model('Job', jobSchema);

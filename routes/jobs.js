@@ -25,7 +25,7 @@ async function notifyEligibleStudents(job) {
     if (!job || job.status !== 'Open') return { notified: 0, emailsSent: 0, emailsFailed: 0 };
 
     const students = await Student.find()
-      .select('user name department degree cgpa percentage backlogs passingYear placementStatus');
+      .select('user name department branch degree cgpa percentage backlogs passingYear placementStatus');
 
     const eligibleStudents = students.filter((student) => checkEligibility(student, job).eligible);
     if (!eligibleStudents.length) {
@@ -185,7 +185,7 @@ router.get('/', asyncHandler(async (req, res) => {
       checkEligibility(student, job);
 
     const deadlinePassed =
-      new Date(job.deadline) < now;
+      new Date(job.deadline) <= now;
 
     return {
       ...job,
@@ -193,7 +193,7 @@ router.get('/', asyncHandler(async (req, res) => {
       reasons,
       applicationStatus: applied[String(job._id)] || null,
       deadlinePassed,
-      isExpired: job.status === 'Expired' || deadlinePassed
+      isExpired: deadlinePassed
     };
 
   });
@@ -228,6 +228,56 @@ router.get('/:id', asyncHandler(async (req, res) => {
 // Create job + notify eligible students
 // ==========================================
 
+
+
+
+const TZ_OFFSET = '+05:30';
+
+// "2026-12-13" → 2026-12-13 23:59:59.999 IST
+const toEndOfDay = (value) => {
+  const dateStr = typeof value === 'string'
+    ? value.slice(0, 10)
+    : new Date(value).toISOString().slice(0, 10);
+  return new Date(`${dateStr}T23:59:59.999${TZ_OFFSET}`);
+};
+
+// MAKAUT: Percentage = (CGPA − 0.75) × 10
+const cgpaToPercentage = (cgpa) => {
+  const c = parseFloat(cgpa);
+  if (isNaN(c) || c <= 0) return 0;
+  return Number(Math.min(100, Math.max(0, (c - 0.75) * 10)).toFixed(2));
+};
+
+const pickJobFields = (body = {}) => {
+  const allowed = ['company', 'title', 'description', 'jobType', 'location', 'package', 'eligibility', 'deadline', 'status'];
+  const out = {};
+  for (const key of allowed) {
+    if (body[key] !== undefined) out[key] = body[key];
+  }
+
+  // Deadline → end of that day
+  if (out.deadline) {
+    const d = toEndOfDay(out.deadline);
+    if (isNaN(d)) throw Object.assign(new Error('Invalid deadline'), { status: 400 });
+    out.deadline = d;
+  }
+
+  // Min percentage is always calculated from min CGPA
+  if (out.eligibility) {
+    out.eligibility = { ...out.eligibility }; // copy, don't change req.body
+    if (out.eligibility.minCgpa !== undefined && out.eligibility.minCgpa !== '') {
+      const c = parseFloat(out.eligibility.minCgpa);
+      if (isNaN(c) || c < 0 || c > 10) {
+        throw Object.assign(new Error('Minimum CGPA must be between 0 and 10'), { status: 400 });
+      }
+      out.eligibility.minCgpa = c;
+      out.eligibility.minPercentage = cgpaToPercentage(c);
+    }
+  }
+
+  return out;
+};
+
 router.post(
   '/',
   authorize('admin'),
@@ -236,69 +286,75 @@ router.post(
       return res.status(404).json({ message: 'Company not found' });
     }
 
-    const job = await Job.create(req.body);
+    const data = pickJobFields(req.body);
 
-    const populated = await job.populate(
-      'company',
-      'name'
-    );
+    if (!data.deadline) {
+      return res.status(400).json({ message: 'Deadline is required' });
+    }
+    if (data.deadline < new Date()) {
+      return res.status(400).json({ message: 'Deadline cannot be in the past' });
+    }
 
-    // Save in-app notifications immediately and queue batch emails
+    data.status = 'Open'; // a new job always starts as Open
+
+    const job = await Job.create(data);
+    const populated = await job.populate('company', 'name');
+
     await notifyEligibleStudents(populated);
 
     res.status(201).json(populated);
-
   })
 );
 
-
 // ==========================================
 // PUT /api/jobs/:id
-// Update job
 // ==========================================
-
 router.put(
   '/:id',
   authorize('admin'),
   asyncHandler(async (req, res) => {
-
     const existing = await Job.findById(req.params.id);
 
     if (!existing) {
-      return res.status(404).json({
-        message: 'Job not found'
-      });
+      return res.status(404).json({ message: 'Job not found' });
     }
 
-    if (
-      existing.resultDeclared &&
-      req.body.status === 'Open'
-    ) {
+    if (existing.resultDeclared) {
       return res.status(400).json({
         message: 'Final results have been declared. This job is locked.'
       });
     }
 
-    const updateData = { ...req.body };
-    delete updateData.resultDeclared;
-    delete updateData.resultDeclaredAt;
-    delete updateData.resultDeclaredBy;
+    const updateData = pickJobFields(req.body);
 
-    const job = await Job.findByIdAndUpdate(
-      req.params.id,
-      updateData,
-      {
-        new: true,
-        runValidators: true
-      }
-    ).populate('company', 'name');
+    if (updateData.company && !(await Company.exists({ _id: updateData.company }))) {
+      return res.status(404).json({ message: 'Company not found' });
+    }
 
-    if (existing.status !== 'Open' && job.status === 'Open' && !job.resultDeclared) {
+    const finalDeadline = updateData.deadline || existing.deadline;
+    const now = new Date();
+
+    // Deadline in the future + job is Expired → reopen it
+    if (finalDeadline > now && (updateData.status || existing.status) === 'Expired') {
+      updateData.status = 'Open';
+    }
+
+    // Deadline in the past → job can't be Open
+    if (finalDeadline < now && (updateData.status || existing.status) === 'Open') {
+      updateData.status = 'Expired';
+    }
+
+    const job = await Job.findByIdAndUpdate(req.params.id, updateData, {
+      new: true,
+      runValidators: true
+    }).populate('company', 'name');
+
+    // Notify only when the job goes from not-Open to Open
+    if (existing.status !== 'Open' && job.status === 'Open') {
       await notifyEligibleStudents(job);
     }
 
     res.json(job);
-
   })
 );
 

@@ -1,5 +1,16 @@
 const { cloudinary } = require("../config/cloudinary");
-const fs = require("fs");
+const fs = require("fs/promises");
+
+const removeTempFile = async (localFilePath) => {
+    if (!localFilePath) return;
+    try {
+        await fs.unlink(localFilePath);
+    } catch (err) {
+        if (err.code !== "ENOENT") {
+            console.error("Failed to remove temporary file:", err.message);
+        }
+    }
+};
 
 const uploadOnCloudinary = async (
     localFilePath,
@@ -7,7 +18,6 @@ const uploadOnCloudinary = async (
 ) => {
     try {
         if (!localFilePath) {
-            console.log("Local file path is missing");
             return null;
         }
 
@@ -20,21 +30,7 @@ const uploadOnCloudinary = async (
             }
         );
 
-
-        console.log("UPLOAD RESPONSE:", {
-            public_id: response.public_id,
-            asset_id: response.asset_id,
-            asset_folder: response.asset_folder,
-            resource_type: response.resource_type,
-            type: response.type,
-            secure_url: response.secure_url
-        });
-
-        // Delete temporary local file after successful upload
-        if (fs.existsSync(localFilePath)) {
-            fs.unlinkSync(localFilePath);
-            console.log("Temporary file deleted:", localFilePath);
-        }
+        await removeTempFile(localFilePath);
 
         return response;
 
@@ -44,17 +40,14 @@ const uploadOnCloudinary = async (
             error.message
         );
 
-        // Remove temporary local file if it exists
-        if (localFilePath && fs.existsSync(localFilePath)) {
-            fs.unlinkSync(localFilePath);
-        }
+        await removeTempFile(localFilePath);
 
         return null;
     }
 };
 
 
-const deleteFromeCloudinary = async (
+const deleteFromCloudinary = async (
     publicId,
     resourceType = "raw"
 ) => {
@@ -72,8 +65,6 @@ const deleteFromeCloudinary = async (
                 resource_type: resourceType
             }
         );
-
-        console.log("Cloudinary delete result:", response);
 
         if (
             response.result === "ok" ||
@@ -110,8 +101,8 @@ const deleteFromeCloudinary = async (
 };
 
 
-
 module.exports = {
     uploadOnCloudinary,
-    deleteFromeCloudinary
+    deleteFromCloudinary,
+    deleteFromeCloudinary: deleteFromCloudinary,
 };

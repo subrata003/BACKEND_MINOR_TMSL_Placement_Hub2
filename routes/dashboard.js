@@ -20,6 +20,7 @@ router.get('/admin', authorize('admin'), asyncHandler(async (req, res) => {
     applications, placed, upcomingInterviews,
     totalSelected, totalRejected, resultsDeclared,
     round1Apps, round2Apps,
+    recentApplications, upcomingSchedule, activeDrives,
   ] = await Promise.all([
     Student.countDocuments(),
     Company.countDocuments(),
@@ -35,6 +36,23 @@ router.get('/admin', authorize('admin'), asyncHandler(async (req, res) => {
     Job.countDocuments({ resultDeclared: true }),
     Application.countDocuments({ currentRound: 1, status: { $ne: 'Rejected' } }),
     Application.countDocuments({ currentRound: { $gte: 2 }, status: { $ne: 'Rejected' } }),
+    Application.find()
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .populate('student', 'name rollNumber department')
+      .populate({ path: 'job', select: 'title company', populate: { path: 'company', select: 'name' } })
+      .lean(),
+    Interview.find({ date: { $gte: now }, status: 'Scheduled' })
+      .sort({ date: 1 })
+      .limit(5)
+      .populate('student', 'name rollNumber')
+      .populate({ path: 'job', select: 'title company', populate: { path: 'company', select: 'name' } })
+      .lean(),
+    Job.find({ status: 'Open', deadline: { $gte: now } })
+      .sort({ deadline: 1 })
+      .limit(5)
+      .populate('company', 'name')
+      .lean(),
   ]);
 
   res.json({
@@ -44,6 +62,9 @@ router.get('/admin', authorize('admin'), asyncHandler(async (req, res) => {
     totalSelected, totalRejected, resultsDeclared,
     round1Shortlisted: round1Apps, round2Shortlisted: round2Apps,
     placementRate: students ? Math.round((placed / students) * 100) : 0,
+    recentApplications,
+    upcomingSchedule,
+    activeDrives,
   });
 }));
 
@@ -52,6 +73,7 @@ router.get('/admin', authorize('admin'), asyncHandler(async (req, res) => {
 
 router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
 
+  const hasYearFilter = Boolean(req.query.year && req.query.year !== 'all');
   const currentYear = Number(req.query.year) || new Date().getFullYear();
   const previousYear = currentYear - 1;
 
@@ -61,7 +83,8 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
     byCompany,
     pkg,
     byStatus,
-    companyHistory
+    companyHistory,
+    distinctYears
   ] = await Promise.all([
 
     // 1. Department-wise student and placement report
@@ -133,7 +156,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
                     $multiply: [
                       {
                         $divide: [
-                          '$notPlaced',
+                          { $subtract: ['$totalStudents', '$placedStudents'] },
                           '$totalStudents'
                         ]
                       },
@@ -153,9 +176,23 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       { $sort: { year: 1, department: 1 } }
     ]),
 
-    // 2. Company-wise selected students
+    // 2. Company-wise selected students (filtered by student passingYear when year is selected)
     Result.aggregate([
       { $match: { status: 'Selected' } },
+
+      {
+        $lookup: {
+          from: 'students',
+          localField: 'student',
+          foreignField: '_id',
+          as: 'studentDoc'
+        }
+      },
+      { $unwind: '$studentDoc' },
+
+      ...(hasYearFilter
+        ? [{ $match: { 'studentDoc.passingYear': currentYear } }]
+        : []),
 
       {
         $lookup: {
@@ -189,7 +226,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       { $sort: { selected: -1 } }
     ]),
 
-    // 3. Package statistics
+    // 3. Package statistics (filtered by student passingYear when year is selected)
     Result.aggregate([
       {
         $match: {
@@ -197,6 +234,20 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
           package: { $ne: null }
         }
       },
+      ...(hasYearFilter
+        ? [
+            {
+              $lookup: {
+                from: 'students',
+                localField: 'student',
+                foreignField: '_id',
+                as: 'studentDoc'
+              }
+            },
+            { $unwind: '$studentDoc' },
+            { $match: { 'studentDoc.passingYear': currentYear } }
+          ]
+        : []),
       {
         $group: {
           _id: null,
@@ -207,8 +258,22 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       }
     ]),
 
-    // 4. Application status report
+    // 4. Application status report (filtered by student passingYear when year is selected)
     Application.aggregate([
+      ...(hasYearFilter
+        ? [
+            {
+              $lookup: {
+                from: 'students',
+                localField: 'student',
+                foreignField: '_id',
+                as: 'studentDoc'
+              }
+            },
+            { $unwind: '$studentDoc' },
+            { $match: { 'studentDoc.passingYear': currentYear } }
+          ]
+        : []),
       {
         $group: {
           _id: '$status',
@@ -251,7 +316,9 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
       },
 
       { $sort: { '_id.year': 1 } }
-    ])
+    ]),
+
+    Student.distinct('passingYear', { passingYear: { $exists: true, $ne: null } })
 
   ]);
 
@@ -408,6 +475,7 @@ router.get('/reports', authorize('admin'), asyncHandler(async (req, res) => {
 
   currentYear,
   previousYear,
+  availableYears: (distinctYears || []).filter((y) => Number.isFinite(Number(y))).sort((a, b) => b - a),
 
   byDepartment,
   byCompany,

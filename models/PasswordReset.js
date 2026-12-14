@@ -22,19 +22,11 @@ const passwordResetSchema = new mongoose.Schema(
     otpAttempts: {
       type: Number,
       default: 0
-    },
-
-    resetTokenHash: {
-      type: String,
-      default: null
-    },
-
-    resetTokenExpires: {
-      type: Date,
-      default: null
     }
   },
   { timestamps: true }
 );
+
+passwordResetSchema.index({ otpExpires: 1 }, { expireAfterSeconds: 0 });
 
 module.exports = mongoose.model("PasswordReset", passwordResetSchema);
