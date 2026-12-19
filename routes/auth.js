@@ -359,20 +359,29 @@ router.get('/me', protect, (req, res) => res.json({ user: payload(req.user) }));
 
 // forget password part
 
+
 router.post("/forgot-password", asyncHandler(async (req, res) => {
+
   if (!req.body.email) {
-    return res.status(400).json({ message: "Email is required" });
+    return res.status(400).json({
+      message: "Email is required"
+    });
   }
+
   const email = String(req.body.email).trim().toLowerCase();
 
   const user = await User.findOne({ email });
 
+  const genericMessage =
+    "If the account exists, an OTP will be sent.";
+
   if (!user) {
     return res.json({
-      message: "If the account exists, an OTP will be sent."
+      message: genericMessage
     });
   }
 
+  // Generate OTP
   const otp = crypto.randomInt(100000, 1000000).toString();
 
   const otpHash = crypto
@@ -380,17 +389,49 @@ router.post("/forgot-password", asyncHandler(async (req, res) => {
     .update(otp)
     .digest("hex");
 
-  await PasswordReset.findOneAndUpdate(
+  // Generate temporary reset session token
+  const resetSessionToken = crypto.randomBytes(32).toString("hex");
+
+  // Hash temporary token before storing in database
+  const resendSessionTokenHash = crypto
+    .createHash("sha256")
+    .update(resetSessionToken)
+    .digest("hex");
+
+  
+
+  const now = new Date();
+
+   await PasswordReset.findOneAndUpdate(
     { user: user._id },
     {
-      otpHash,
-      otpExpires: Date.now() + 5 * 60 * 1000,
-      otpAttempts: 0,
-      resetTokenHash: null,
-      resetTokenExpires: null
+      $set: {
+        otpHash,
+        otpExpires: new Date(Date.now() + 5 * 60 * 1000),
+        otpAttempts: 0,
+
+        resetTokenHash: null,
+        resetTokenExpires: null,
+
+        lastOtpSentAt: now,
+        resendCount: 0,
+        resendWindowStartedAt: now,
+
+        resendSessionTokenHash,
+        resendSessionTokenExpires: new Date(
+          Date.now() + 60 * 60 * 1000
+        )
+      }
     },
-    { upsert: true, new: true, runValidators: true }
+    {
+      upsert: true,
+      new: true,
+      runValidators: true
+    }
   );
+
+  
+
 
   await sendMail({
     to: user.email,
@@ -414,9 +455,13 @@ router.post("/forgot-password", asyncHandler(async (req, res) => {
   });
 
   res.json({
-    message: "If the account exists, an OTP will be sent."
+    success: true,
+    message: genericMessage,
+    resetSessionToken
   });
+
 }));
+
 
 // reset-password 
 
@@ -515,6 +560,151 @@ router.post("/reset-password", asyncHandler(async (req, res) => {
 
 
 }));
+
+
+//resend-reset-otp
+
+router.post("/resend-reset-otp", asyncHandler(async (req, res) => {
+
+  const { resetSessionToken } = req.body;
+
+  if (!resetSessionToken) {
+    return res.status(400).json({
+      message: "Reset session token is required"
+    });
+  }
+
+
+  const tokenHash = crypto
+    .createHash("sha256")
+    .update(resetSessionToken)
+    .digest("hex");
+
+
+
+  //  Find reset record using token hash
+  const reset = await PasswordReset.findOne({
+    resendSessionTokenHash: tokenHash
+  });
+
+ 
+
+  if (!reset) {
+    return res.status(400).json({
+      message: "Invalid reset session"
+    });
+  }
+
+  const now = Date.now();
+
+  //  Check temporary token expiry
+  if (
+    !reset.resendSessionTokenExpires ||
+    reset.resendSessionTokenExpires.getTime() <= now
+  ) {
+    return res.status(400).json({
+      message: "Reset session expired. Please request a new OTP."
+    });
+  }
+
+  //  Find associated user
+  const user = await User.findById(reset.user);
+
+  if (!user) {
+    return res.status(404).json({
+      message: "User not found"
+    });
+  }
+
+  //  Check 10-second resend cooldown
+  if (
+    reset.lastOtpSentAt &&
+    now - new Date(reset.lastOtpSentAt).getTime() < 10 * 1000
+  ) {
+
+    const remainingSeconds = Math.ceil(
+      (10 * 1000 -
+        (now - new Date(reset.lastOtpSentAt).getTime())) / 1000
+    );
+
+    return res.status(429).json({
+      message: `Please wait ${remainingSeconds} seconds before requesting another OTP.`,
+      retryAfterSeconds: remainingSeconds
+    });
+  }
+
+  //  Check one-hour resend window
+  const oneHour = 60 * 60 * 1000;
+
+  if (
+    !reset.resendWindowStartedAt ||
+    now - new Date(reset.resendWindowStartedAt).getTime() >= oneHour
+  ) {
+    reset.resendCount = 0;
+    reset.resendWindowStartedAt = new Date(now);
+  }
+
+  //  Maximum 3 resend requests per hour
+  if (reset.resendCount >= 3) {
+    return res.status(429).json({
+      message: "Maximum resend limit reached. Please try again after one hour."
+    });
+  }
+
+  //  Generate new OTP
+  const otp = crypto.randomInt(100000, 1000000).toString();
+
+  const otpHash = crypto
+    .createHmac("sha256", getResetSecret())
+    .update(otp)
+    .digest("hex");
+
+  //  Replace previous OTP
+  reset.otpHash = otpHash;
+  reset.otpExpires = new Date(now + 5 * 60 * 1000);
+  reset.otpAttempts = 0;
+
+  reset.lastOtpSentAt = new Date(now);
+  reset.resendCount += 1;
+
+  // Clear previous reset authorization
+  reset.resetTokenHash = null;
+  reset.resetTokenExpires = null;
+
+  await reset.save();
+
+  //  Send new OTP
+  await sendMail({
+    to: user.email,
+    subject: "Placement Hub - New Password Reset OTP",
+
+    text: `Your new OTP is ${otp}. Valid for 5 minutes.`,
+
+    html: emailTemplate.template(
+      "Your New Password Reset OTP",
+      `
+      <p>You requested a new password reset OTP.</p>
+      <p>Your new OTP is:</p>
+
+      <h1 style="color:#4f46e5;letter-spacing:8px">
+        ${esc(otp)}
+      </h1>
+
+      <p>This OTP is valid for <b>5 minutes</b>.</p>
+      <p>Your previous OTP is no longer valid.</p>
+    `
+    )
+  });
+
+
+
+  res.json({
+    success: true,
+    message: "A new OTP has been sent to your registered email."
+  });
+
+}));
+
 
 
 
